@@ -131,7 +131,7 @@ import {
   parseDeadLetterHeaders,
   validateHeaders,
 } from './types.ts';
-import { type CollectionDef, type FieldDef, isCollectionDef } from './schema.ts';
+import type { CollectionDef, FieldDef } from './schema.ts';
 import {
   DatabaseHandle,
   type DefaultDatabase,
@@ -2030,10 +2030,10 @@ class HttpCatalogHandle implements Catalog {
   collection<Doc = Record<string, unknown>>(name: string): Collection<Doc>;
   collection<Def extends CollectionDef<string, any, any>>(def: Def): Collection<Def['_doc']>;
   collection(nameOrDef: string | CollectionDef<string, any, any>): Collection<any> {
-    if (isCollectionDef(nameOrDef)) {
-      return new HttpCollectionHandle(this.client, this.name, nameOrDef.name, nameOrDef.toSpec());
+    if (typeof nameOrDef === 'string') {
+      return new HttpCollectionHandle(this.client, this.name, nameOrDef);
     }
-    return new HttpCollectionHandle(this.client, this.name, nameOrDef);
+    return new HttpCollectionHandle(this.client, this.name, nameOrDef.name, nameOrDef.toSpec());
   }
 }
 

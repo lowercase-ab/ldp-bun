@@ -440,7 +440,7 @@ export async function openDescriber(cfg: ResolvedTypesConfig, namespace: string,
         return [];
       }
       if (!answer.ok) throw new Error(`failed to list catalogs: status ${answer.status}`);
-      return parseCatalogList(JSON.parse(answer.text)).map((c) => c.name);
+      return parseCatalogList(JSON.parse(answer.text())).map((c) => c.name);
     },
     async listCollections(catalog) {
       if (fallback?.listCollections) return fallback.listCollections(catalog);
@@ -507,6 +507,9 @@ const BUILTIN_TS_TYPES = new Set([
   'null',
   'undefined',
   'object',
+  'readonly',
+  'true',
+  'false',
   'Uint8Array',
   'Date',
   'Array',
@@ -517,6 +520,9 @@ const BUILTIN_TS_TYPES = new Set([
   'Readonly',
   'Pick',
   'Omit',
+  'Exclude',
+  'Extract',
+  'NonNullable',
 ]);
 
 const jsonStr = (s: string) => JSON.stringify(s);
@@ -576,14 +582,23 @@ export function sqlColumnBaseToTs(sqlType: string, intMode: IntMode): string {
   }
 }
 
-const TS_IDENT_RE = /[A-Za-z_][A-Za-z0-9_]*/g;
+// Match single/double-quoted string literals (ignored) or identifiers (optionally after `.`,
+// where member names like `Ns.MyType` belong to the namespace rather than top-level imports).
+const TS_TYPE_TOKEN_RE = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|(\.)?([A-Za-z_][A-Za-z0-9_]*)/g;
 
 function collectCustomTypeRefs(typeExpr: string, out: Set<string>): void {
-  for (const m of typeExpr.matchAll(TS_IDENT_RE)) if (!BUILTIN_TS_TYPES.has(m[0])) out.add(m[0]);
+  for (const m of typeExpr.matchAll(TS_TYPE_TOKEN_RE)) {
+    const dot = m[1];
+    const id = m[2];
+    if (id !== undefined && dot === undefined && !BUILTIN_TS_TYPES.has(id)) out.add(id);
+  }
 }
 
 function rewriteCustomTypeRefsInline(typeExpr: string, relTypesPath: string): string {
-  return typeExpr.replace(TS_IDENT_RE, (id) => (BUILTIN_TS_TYPES.has(id) ? id : `import(${jsonStr(relTypesPath)}).${id}`));
+  return typeExpr.replace(TS_TYPE_TOKEN_RE, (full, dot: string | undefined, id: string | undefined) => {
+    if (id === undefined || dot !== undefined || BUILTIN_TS_TYPES.has(id)) return full;
+    return `import(${jsonStr(relTypesPath)}).${id}`;
+  });
 }
 
 function nullable(base: string, isNullable: boolean): string {
@@ -604,10 +619,16 @@ function columnToTs(col: DescribedColumn, intMode: IntMode, customTypes: Set<str
 }
 
 /** Column type for an ambient `.sql` module (custom types as inline `import()`). */
-function columnToTsInline(col: DescribedColumn, intMode: IntMode, relTypesPath: string | undefined): string {
+function columnToTsInline(
+  col: DescribedColumn,
+  intMode: IntMode,
+  relTypesPath: string | undefined,
+  customTypes?: Set<string>,
+): string {
   let base: string;
   if (col.typeOverride !== undefined) {
     const t = col.typeOverride.trim();
+    if (customTypes) collectCustomTypeRefs(t, customTypes);
     base = relTypesPath !== undefined ? rewriteCustomTypeRefsInline(t, relTypesPath) : t;
   } else {
     base = sqlColumnBaseToTs(col.type, intMode);
@@ -766,6 +787,7 @@ export function generateDts(
   fileDescribed: readonly [ExtractedSqlFile, DescribedQuery][],
   namedRows: Map<string, DescribedColumn[]>,
   extras?: TypegenExtras,
+  usedCustomTypes?: Set<string>,
 ): [string, string | undefined] {
   const customTypes = new Set<string>();
   const colTs = (c: DescribedColumn) => columnToTs(c, cfg.intMode, customTypes);
@@ -829,13 +851,14 @@ export function generateDts(
 
   const siblingName = sqlFilesDtsPath(cfg.outPath).split(/[\\/]/).pop() ?? 'queries.sql.d.ts';
 
+  const fileCustomTypes = new Set<string>();
   let filesDts: string | undefined;
   if (fileDescribed.length) {
     // Wildcard `declare module "*/x.sql"` must live in a global script `.d.ts`
     // (no top-level import/export) to be an ambient module, not an augmentation.
     const sorted = [...fileDescribed].sort((a, b) => byteCompare(a[0].modulePattern, b[0].modulePattern));
     const decls = sorted.map(([file, desc]) => {
-      const inlineTs = (c: DescribedColumn) => columnToTsInline(c, cfg.intMode, relTypes);
+      const inlineTs = (c: DescribedColumn) => columnToTsInline(c, cfg.intMode, relTypes, fileCustomTypes);
       const params = paramsTuple(desc, cfg.intMode);
       const row = rowType(desc.columns, inlineTs);
       const scalar = scalarType(desc, inlineTs);
@@ -880,6 +903,10 @@ export function generateDts(
   }
   lines.push('}');
   lines.push('');
+  if (usedCustomTypes) {
+    for (const t of customTypes) usedCustomTypes.add(t);
+    for (const t of fileCustomTypes) usedCustomTypes.add(t);
+  }
   return [lines.join('\n'), filesDts];
 }
 
@@ -1195,7 +1222,14 @@ export async function runTypegen(
     syncsByDb.size > 0 || collectionsByCatalog.size > 0
       ? { syncs: syncsByDb, collections: collectionsByCatalog }
       : undefined;
-  const [dts, filesDts] = generateDts(cfg, inlineDescribed, fileDescribed, named.named, extras);
+  const usedCustomTypes = new Set<string>();
+  const [dts, filesDts] = generateDts(cfg, inlineDescribed, fileDescribed, named.named, extras, usedCustomTypes);
+  if (cfg.typesFile === undefined && usedCustomTypes.size > 0) {
+    const list = [...usedCustomTypes].sort(byteCompare).join(', ');
+    warnings.push(
+      `custom type override(s) (${list}) used without [bun].types in ldp.toml (or --types); .ldp/queries.d.ts will not import them`,
+    );
+  }
   let dtsChanged = writeIfChanged(cfg.outPath, dts, cfg.check);
   const filesOut = sqlFilesDtsPath(cfg.outPath);
   if (filesDts !== undefined) {

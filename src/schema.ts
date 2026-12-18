@@ -159,9 +159,8 @@ export function defineCollection<
   return make<{}>();
 }
 
-export function isCollectionDef(
-  v: unknown,
-): v is CollectionDef<string, readonly FieldDef[], Record<string, unknown>> {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function isCollectionDef(v: unknown): v is CollectionDef<string, any, any> {
   return (
     typeof v === 'object' &&
     v !== null &&
