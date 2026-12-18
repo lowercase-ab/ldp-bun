@@ -1,0 +1,47 @@
+{
+  "name": "ldp-bun",
+  "version": "0.1.13",
+  "description": "Tier-1 Bun-native client for ldp: binary protocol over Bun.connect() with 0-hop routing, failover, and HTTP/browser support",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "bin": {
+    "ldp-bun": "./src/cli/main.ts"
+  },
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "browser": "./src/browser.ts",
+      "bun": "./src/index.ts",
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./http": {
+      "types": "./src/http.ts",
+      "default": "./src/http.ts"
+    },
+    "./actors": {
+      "types": "./src/actors.ts",
+      "default": "./src/actors.ts"
+    },
+    "./workflows": {
+      "types": "./src/workflows.ts",
+      "default": "./src/workflows.ts"
+    },
+    "./browser": {
+      "types": "./src/browser.ts",
+      "default": "./src/browser.ts"
+    },
+    "./testing": {
+      "types": "./src/testing.ts",
+      "default": "./src/testing.ts"
+    }
+  },
+  "files": [
+    "src"
+  ]
+}
