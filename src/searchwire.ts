@@ -3,10 +3,7 @@
 // Runtime-neutral (`Uint8Array` + `DataView`) so both server and browser bundles stay clean.
 
 import {
-  parseTimestamp,
   SEARCH_CHUNK_FINAL,
-  VERSION,
-  VERSION_TIMESTAMPS_US,
   type AppliedCollection,
   type CollectionInfo,
   type CollectionSpec,
@@ -292,17 +289,12 @@ class Reader {
     return Number(v);
   }
 
-  timestamp(protoVersion = VERSION): Date {
+  timestamp(): Date {
     this.ensure(8);
-    if (protoVersion >= VERSION_TIMESTAMPS_US) {
-      const v = this.view.getBigInt64(this.pos, false);
-      this.pos += 8;
-      const ms = v >= 0n ? v / 1000n : (v - 999n) / 1000n;
-      return new Date(Number(ms));
-    }
-    const v = this.view.getBigUint64(this.pos, false);
+    const v = this.view.getBigInt64(this.pos, false);
     this.pos += 8;
-    return parseTimestamp(v, false);
+    const ms = v >= 0n ? v / 1000n : (v - 999n) / 1000n;
+    return new Date(Number(ms));
   }
 
   f32(): number {
@@ -439,9 +431,9 @@ function getFieldSpecs(r: Reader): FieldSpec[] {
   return out;
 }
 
-function getCollectionInfo(r: Reader, protoVersion: number): CollectionInfo {
+function getCollectionInfo(r: Reader): CollectionInfo {
   const name = r.vstr();
-  const createdAt = r.timestamp(protoVersion);
+  const createdAt = r.timestamp();
   const fields = getFieldSpecs(r);
   const documents = r.u64();
   const segments = r.u32();
@@ -881,7 +873,7 @@ export type DecodedSearchReply =
   | { kind: 'multi_search_result'; results: ({ ok: true; result: SearchResult<any> } | { ok: false; error: SearchWireError })[] }
   | { kind: 'schemaDiff'; diff: SchemaDiff };
 
-export function decodeSearchReply(buf: Uint8Array, protoVersion = VERSION): DecodedSearchReply {
+export function decodeSearchReply(buf: Uint8Array): DecodedSearchReply {
   const r = new Reader(buf);
   const tag = r.u8();
   switch (tag) {
@@ -890,15 +882,15 @@ export function decodeSearchReply(buf: Uint8Array, protoVersion = VERSION): Deco
     case REPLY_COLLECTIONS: {
       const n = r.count(20);
       const collections: CollectionInfo[] = new Array(n);
-      for (let i = 0; i < n; i++) collections[i] = getCollectionInfo(r, protoVersion);
+      for (let i = 0; i < n; i++) collections[i] = getCollectionInfo(r);
       return { kind: 'collections', collections };
     }
     case REPLY_COLLECTION:
-      return { kind: 'collection', collection: getCollectionInfo(r, protoVersion) };
+      return { kind: 'collection', collection: getCollectionInfo(r) };
     case REPLY_ENSURED: {
       const code = r.u8();
       const applied: ResourceApplied = code === 0 ? 'created' : code === 1 ? 'updated' : 'unchanged';
-      const collection = getCollectionInfo(r, protoVersion);
+      const collection = getCollectionInfo(r);
       return { kind: 'ensured', applied: { applied, collection } };
     }
     case REPLY_DELETED:

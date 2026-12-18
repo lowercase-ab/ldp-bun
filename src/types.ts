@@ -14,61 +14,44 @@ import type {
 /** Newest binary protocol version this client speaks. */
 export const VERSION = 21;
 /** Oldest binary protocol version this client still speaks. */
-export const MIN_VERSION = 19;
-/** Protocol version that switched wire timestamps from seconds/ms to `i64` UTC microseconds. */
-export const VERSION_TIMESTAMPS_US = 21;
+export const MIN_VERSION = 21;
 
 /** Input accepted when specifying a point in time (`Date`, RFC 3339 string, or epoch ms). */
 export type TimestampInput = Date | string | number;
 
-const US_THRESHOLD_NUM = 100_000_000_000_000;
-const US_THRESHOLD_BIG = 100_000_000_000_000n;
-
 /**
- * Decode an LDP timestamp from RFC 3339 text, numeric epoch microseconds (`>= 1e14`),
- * or legacy Unix seconds (`legacyIsMs = false`) / milliseconds (`legacyIsMs = true`) into a `Date`.
+ * Decode an LDP timestamp from RFC 3339 text or signed Unix microsecond integer into a `Date`.
  */
-export function parseTimestamp(value: unknown, legacyIsMs = false): Date {
+export function parseTimestamp(value: unknown): Date {
   if (value instanceof Date) return value;
   if (typeof value === 'string') {
     const s = value.trim();
     if (s.length === 0) return new Date(0);
     if (/^-?\d+$/.test(s)) {
       const n = BigInt(s);
-      const abs = n < 0n ? -n : n;
-      if (abs >= US_THRESHOLD_BIG) {
-        const ms = n >= 0n ? n / 1000n : (n - 999n) / 1000n;
-        return new Date(Number(ms));
-      }
-      return new Date(Number(legacyIsMs ? n : n * 1000n));
+      const ms = n >= 0n ? n / 1000n : (n - 999n) / 1000n;
+      return new Date(Number(ms));
     }
     const ms = Date.parse(s);
     return Number.isNaN(ms) ? new Date(0) : new Date(ms);
   }
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return new Date(0);
-    if (Math.abs(value) >= US_THRESHOLD_NUM) {
-      return new Date(Math.floor(value / 1000));
-    }
-    return new Date(legacyIsMs ? value : value * 1000);
+    return new Date(Math.floor(value / 1000));
   }
   if (typeof value === 'bigint') {
-    const abs = value < 0n ? -value : value;
-    if (abs >= US_THRESHOLD_BIG) {
-      const ms = value >= 0n ? value / 1000n : (value - 999n) / 1000n;
-      return new Date(Number(ms));
-    }
-    return new Date(Number(legacyIsMs ? value : value * 1000n));
+    const ms = value >= 0n ? value / 1000n : (value - 999n) / 1000n;
+    return new Date(Number(ms));
   }
   return new Date(0);
 }
 
 /** Decode an optional LDP timestamp (`null` / `undefined` / `""` / `0` becomes `null`). */
-export function parseOptTimestamp(value: unknown, legacyIsMs = false): Date | null {
+export function parseOptTimestamp(value: unknown): Date | null {
   if (value === null || value === undefined || value === '' || value === 0 || value === 0n) {
     return null;
   }
-  const d = parseTimestamp(value, legacyIsMs);
+  const d = parseTimestamp(value);
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
@@ -848,7 +831,7 @@ export function parseKvEvent(msg: { headers: Headers } | Headers): KvEvent | nul
   if (timeTrimmed.length === 0) return null;
   let time: Date;
   if (/^-?\d+$/.test(timeTrimmed)) {
-    time = parseTimestamp(timeTrimmed, false);
+    time = parseTimestamp(timeTrimmed);
   } else {
     const ms = Date.parse(timeTrimmed);
     if (Number.isNaN(ms)) return null;

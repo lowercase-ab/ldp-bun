@@ -613,8 +613,8 @@ export class HttpClient implements Disposable, AsyncDisposable {
         );
         const text = await res.text();
         if (res.ok) {
-          const json = JSON.parse(text) as { at?: string; atMs?: number; replaced: boolean };
-          return { at: parseTimestamp(json.at ?? json.atMs, true), replaced: Boolean(json.replaced) };
+          const json = JSON.parse(text) as { at?: string; replaced: boolean };
+          return { at: parseTimestamp(json.at), replaced: Boolean(json.replaced) };
         }
         const msg = extractJsonError(text);
         if (res.status === 401 || res.status === 403) throw new RefusedError(msg);
@@ -1581,7 +1581,6 @@ export class HttpClient implements Disposable, AsyncDisposable {
           write?: boolean;
           owner?: string;
           sinceAt?: string;
-          since?: number;
           leaseLeftMs?: number;
           session?: number | string;
         }>;
@@ -1595,7 +1594,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
         token: BigInt(h.token ?? 0),
         write: Boolean(h.write),
         owner: String(h.owner ?? ''),
-        since: parseTimestamp(h.sinceAt ?? h.since, true),
+        since: parseTimestamp(h.sinceAt),
         leaseLeftMs: Number(h.leaseLeftMs ?? 0),
         session: BigInt(h.session ?? 0),
       })),
@@ -1856,7 +1855,6 @@ function extractJsonError(text: string): string {
 interface RawCollectionInfoJson {
   name: string;
   createdAt?: string;
-  created?: number;
   fields: Record<string, unknown>[];
   documents: number;
   segments: number;
@@ -1900,7 +1898,7 @@ function fieldSpecFromJson(raw: Record<string, unknown>): FieldSpec {
 function parseCollectionInfo(raw: RawCollectionInfoJson): CollectionInfo {
   const out: CollectionInfo = {
     name: raw.name,
-    createdAt: parseTimestamp(raw.createdAt ?? raw.created, false),
+    createdAt: parseTimestamp(raw.createdAt),
     fields: (raw.fields ?? []).map(fieldSpecFromJson),
     documents: raw.documents ?? 0,
     segments: raw.segments ?? 0,
@@ -2172,7 +2170,7 @@ function parseHttpPeekedMessage(raw: Record<string, unknown>): PeekedQueueMessag
   const replyRaw = typeof raw.reply === 'string' && raw.reply.length > 0 ? raw.reply : undefined;
   return new HttpPeekedMessageImpl({
     seq: BigInt(Math.trunc(Number(raw.seq ?? 0))),
-    time: parseTimestamp(raw.timeAt ?? raw.time, false),
+    time: parseTimestamp(raw.timeAt),
     subject: String(raw.subject ?? ''),
     reply: replyRaw,
     msgId: String(raw.msgId ?? ''),

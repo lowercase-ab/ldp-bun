@@ -755,7 +755,7 @@ export class TcpConn {
 
     switch (tag) {
       case T_KV_RESP: {
-        const { id, reply } = decodeKvRespSlice(buf, bodyStart, bodyEnd, this._protocolVersion);
+        const { id, reply } = decodeKvRespSlice(buf, bodyStart, bodyEnd);
         const p = this.kvPending.get(id);
         if (p) {
           this.kvPending.delete(id);
@@ -764,7 +764,7 @@ export class TcpConn {
         return;
       }
       case T_Q_RESP: {
-        const { id, reply } = decodeQueueRespSlice(buf, bodyStart, bodyEnd, this._protocolVersion);
+        const { id, reply } = decodeQueueRespSlice(buf, bodyStart, bodyEnd);
         const p = this.queuePending.get(id);
         if (p) {
           this.queuePending.delete(id);
@@ -881,7 +881,7 @@ export class TcpConn {
         if (p) {
           this.searchPending.delete(id);
           try {
-            p.resolve(decodeSearchReply(body, this._protocolVersion));
+            p.resolve(decodeSearchReply(body));
           } catch (e) {
             p.reject(e instanceof Error ? e : new Error(String(e)));
           }
@@ -912,7 +912,7 @@ export class TcpConn {
               }
             }
             try {
-              p.resolve(decodeSearchReply(full, this._protocolVersion));
+              p.resolve(decodeSearchReply(full));
             } catch (e) {
               p.reject(e instanceof Error ? e : new Error(String(e)));
             }
@@ -930,7 +930,7 @@ export class TcpConn {
         return;
       }
       case T_LOCK_RESP: {
-        const { id, reply } = decodeLockRespSlice(buf, bodyStart, bodyEnd, this._protocolVersion);
+        const { id, reply } = decodeLockRespSlice(buf, bodyStart, bodyEnd);
         const p = this.lockPending.get(id);
         if (p) {
           this.lockPending.delete(id);
@@ -939,7 +939,7 @@ export class TcpConn {
         return;
       }
       case T_TIMER_RESP: {
-        const { id, reply } = decodeTimerRespSlice(buf, bodyStart, bodyEnd, this._protocolVersion);
+        const { id, reply } = decodeTimerRespSlice(buf, bodyStart, bodyEnd);
         const p = this.timerPending.get(id);
         if (p) {
           this.timerPending.delete(id);
@@ -1660,7 +1660,7 @@ export class TcpConn {
     const mark = this.writer.len;
     try {
       this.writeTracePrefix(trace);
-      const len = writeTimer(this.writer, id, op, this._protocolVersion);
+      const len = writeTimer(this.writer, id, op);
       if (len > this.maxPayload + FRAME_OVERHEAD) {
         this.writer.truncate(mark);
         return Promise.reject(new RangeError(`request larger than ${this.maxPayload} bytes`));

@@ -138,7 +138,7 @@ export function parseKvInfo(raw: Record<string, unknown>): KvInfo {
     maxBytes: Number(raw.maxBytes ?? 0),
     whenFull: (raw.whenFull === 'evict' ? 'evict' : 'reject') as KvWhenFull,
     publishTo: typeof raw.publishTo === 'string' && raw.publishTo.length > 0 ? raw.publishTo : null,
-    createdAt: parseTimestamp(raw.createdAt ?? raw.created, false),
+    createdAt: parseTimestamp(raw.createdAt),
     createdBy: String(raw.createdBy ?? ''),
   };
 }
@@ -184,7 +184,7 @@ export function parseConsumerInfo(raw: Record<string, unknown>): ConsumerInfo {
     rateLimit: parseRateLimit(raw.rateLimit),
     maxInFlight: Number(raw.maxInFlight ?? 0),
     activeFetchers: Number(raw.activeFetchers ?? 0),
-    lastActiveAt: parseOptTimestamp(raw.lastActiveAt ?? raw.lastActiveMs, true),
+    lastActiveAt: parseOptTimestamp(raw.lastActiveAt),
   };
 }
 
@@ -216,7 +216,7 @@ export function parseQueueInfo(raw: Record<string, unknown>): QueueInfo {
     first: Number(raw.first ?? 0),
     last: Number(raw.last ?? 0),
     consumers: consumersRaw.map((c) => parseConsumerInfo((c ?? {}) as Record<string, unknown>)),
-    createdAt: parseTimestamp(raw.createdAt ?? raw.created, false),
+    createdAt: parseTimestamp(raw.createdAt),
     createdBy: String(raw.createdBy ?? ''),
   };
 }
@@ -239,7 +239,7 @@ export function parseDatabaseInfo(raw: Record<string, unknown>): DatabaseInfo {
     tolerance: parseTolerance(raw.tolerance),
     readReplicas: parseReadReplicas(raw.readReplicas),
     backup: typeof raw.backup === 'boolean' ? raw.backup : true,
-    createdAt: parseTimestamp(raw.createdAt ?? raw.created, false),
+    createdAt: parseTimestamp(raw.createdAt),
     createdBy: String(raw.createdBy ?? ''),
   };
   if (raw.views === true) info.views = true;
@@ -271,7 +271,7 @@ export function parseCatalogInfo(raw: Record<string, unknown>): CatalogInfo {
     name: String(raw.name ?? ''),
     tolerance: parseTolerance(raw.tolerance),
     readReplicas: parseReadReplicas(raw.readReplicas),
-    createdAt: parseTimestamp(raw.createdAt ?? raw.created, false),
+    createdAt: parseTimestamp(raw.createdAt),
     createdBy: String(raw.createdBy ?? ''),
   };
 }
@@ -325,12 +325,12 @@ export function parseScheduleInfo(raw: Record<string, unknown>): ScheduleInfo {
     timezone: String(raw.timezone ?? ''),
     missed,
     paused: Boolean(raw.paused),
-    nextAt: parseOptTimestamp(raw.nextAt ?? raw.nextMs, true),
+    nextAt: parseOptTimestamp(raw.nextAt),
     fired: Number(raw.fired ?? 0),
     missedTicks: Number(raw.missedTicks ?? 0),
-    lastFiredAt: parseOptTimestamp(raw.lastFiredAt ?? raw.lastFiredMs, true),
+    lastFiredAt: parseOptTimestamp(raw.lastFiredAt),
     lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
-    createdAt: parseTimestamp(raw.createdAt ?? raw.created, false),
+    createdAt: parseTimestamp(raw.createdAt),
     createdBy: String(raw.createdBy ?? ''),
   };
 }
@@ -397,7 +397,7 @@ function parseOutboxDrop(raw: Record<string, unknown>): OutboxDrop {
     lsn: Number(raw.lsn ?? 0),
     lane: String(raw.lane ?? ''),
     error: String(raw.error ?? ''),
-    at: parseTimestamp(raw.at ?? raw.atMs, true),
+    at: parseTimestamp(raw.at),
   };
   if (typeof raw.docId === 'string') d.docId = raw.docId;
   return d;

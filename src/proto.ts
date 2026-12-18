@@ -101,7 +101,6 @@ import {
   V_TIMESTAMPTZ,
   V_TRUE,
   VERSION,
-  VERSION_TIMESTAMPS_US,
   findHeader,
   normalizeHeaders,
 } from './types.ts';
@@ -1176,7 +1175,7 @@ export function writeLock(w: FrameWriter, id: number, op: LockOp): number {
   return w.endFrame(start);
 }
 
-export function writeTimer(w: FrameWriter, id: number, op: TimerOp, protoVersion = VERSION): number {
+export function writeTimer(w: FrameWriter, id: number, op: TimerOp): number {
   const start = w.beginFrame();
   w.u8(T_TIMER_REQ).u32(id);
   if (op.op === 'delay') {
@@ -1189,13 +1188,8 @@ export function writeTimer(w: FrameWriter, id: number, op: TimerOp, protoVersion
     w.u64(BigInt(Math.max(0, Math.floor(op.delayMs))));
     let rawAt = 0n;
     if (op.at !== null) {
-      const ms = Math.trunc(op.at.getTime());
-      if (protoVersion >= VERSION_TIMESTAMPS_US) {
-        const us = BigInt(ms) * 1000n;
-        rawAt = us === 0n ? 1n : BigInt.asUintN(64, us);
-      } else {
-        rawAt = BigInt(Math.max(1, ms));
-      }
+      const us = BigInt(Math.trunc(op.at.getTime())) * 1000n;
+      rawAt = us === 0n ? 1n : BigInt.asUintN(64, us);
     }
     w.u64(rawAt);
   } else {
@@ -1352,10 +1346,10 @@ export function encodeLock(id: number, op: LockOp): Buffer {
   }
 }
 
-export function encodeTimer(id: number, op: TimerOp, protoVersion = VERSION): Buffer {
+export function encodeTimer(id: number, op: TimerOp): Buffer {
   SCRATCH_WRITER.len = 0;
   try {
-    writeTimer(SCRATCH_WRITER, id, op, protoVersion);
+    writeTimer(SCRATCH_WRITER, id, op);
     return finishScratch();
   } catch (e) {
     SCRATCH_WRITER.reset();
@@ -1520,38 +1514,18 @@ class SliceReader {
   }
 
   /**
-   * Decode a versioned wire timestamp directly into JS epoch milliseconds without allocating a `Date`.
-   * On `>= v21`, reads signed `i64` microseconds; on `< v21`, reads unsigned legacy `u64`
-   * (`legacyIsMs = false` seconds or `legacyIsMs = true` ms, auto-scaling transition `>= 1e14` µs).
+   * Decode a wire timestamp (`i64` UTC microseconds) directly into JS epoch milliseconds without allocating a `Date`.
    */
-  timestampMs(protoVersion = VERSION, legacyIsMs = false): number {
+  timestampMs(): number {
     this.need(8);
-    if (protoVersion >= VERSION_TIMESTAMPS_US) {
-      const hi = this.buf.readInt32BE(this.at);
-      const lo = this.buf.readUInt32BE(this.at + 4);
-      this.at += 8;
-      if (hi >= -2097151 && hi <= 2097151) {
-        return Math.floor((hi * 4294967296 + lo) / 1000);
-      }
-      const us = (BigInt(hi) << 32n) | BigInt(lo);
-      return us >= 0n ? Number(us / 1000n) : Number((us - 999n) / 1000n);
-    }
-    const hi = this.buf.readUInt32BE(this.at);
+    const hi = this.buf.readInt32BE(this.at);
     const lo = this.buf.readUInt32BE(this.at + 4);
     this.at += 8;
-    if (hi <= 0x1fffff) {
-      const raw = hi * 4294967296 + lo;
-      if (raw >= 100_000_000_000_000) return Math.floor(raw / 1000);
-      return legacyIsMs ? raw : raw * 1000;
+    if (hi >= -2097151 && hi <= 2097151) {
+      return Math.floor((hi * 4294967296 + lo) / 1000);
     }
-    const raw = (BigInt(hi) << 32n) | BigInt(lo);
-    if (raw >= 100_000_000_000_000n) return Number(raw / 1000n);
-    return Number(legacyIsMs ? raw : raw * 1000n);
-  }
-
-  /** Decode a versioned wire timestamp into a `Date`. */
-  timestampDateVersion(protoVersion = VERSION, legacyIsMs = false): Date {
-    return new Date(this.timestampMs(protoVersion, legacyIsMs));
+    const us = (BigInt(hi) << 32n) | BigInt(lo);
+    return us >= 0n ? Number(us / 1000n) : Number((us - 999n) / 1000n);
   }
 
   f64(): number {
@@ -1657,10 +1631,10 @@ class SliceReader {
     return out;
   }
 
-  kvEntry(protoVersion = VERSION): KvEntry {
+  kvEntry(): KvEntry {
     return new DecodedKvEntry(
       this.u64(),
-      this.timestampMs(protoVersion, false),
+      this.timestampMs(),
       this.headers(),
       this.lbytes(),
     );
@@ -1772,7 +1746,6 @@ export function decodeKvRespSlice(
   buf: Buffer,
   bodyStart: number,
   bodyEnd: number,
-  protoVersion = VERSION,
 ): { id: number; reply: KvReply } {
   const r = SHARED_READER.reset(buf, bodyStart, bodyEnd);
   const id = r.u32();
@@ -1781,7 +1754,7 @@ export function decodeKvRespSlice(
   if (kind === 0) {
     reply = { kind: 'error', code: r.u8(), message: r.str() };
   } else if (kind === 1) {
-    reply = { kind: 'value', entry: r.u8() !== 0 ? r.kvEntry(protoVersion) : null };
+    reply = { kind: 'value', entry: r.u8() !== 0 ? r.kvEntry() : null };
   } else if (kind === 2) {
     reply = { kind: 'version', version: r.u64() };
   } else if (kind === 3) {
@@ -1793,7 +1766,7 @@ export function decodeKvRespSlice(
     const more = r.u8() !== 0;
     const n = r.count(24);
     const items: Array<{ key: Uint8Array; entry: KvEntry }> = new Array(n);
-    for (let i = 0; i < n; i++) items[i] = { key: r.shortBytes(), entry: r.kvEntry(protoVersion) };
+    for (let i = 0; i < n; i++) items[i] = { key: r.shortBytes(), entry: r.kvEntry() };
     reply = { kind: 'entries', items, more };
   } else if (kind === 6) {
     reply = { kind: 'incr', value: r.i64(), version: r.u64() };
@@ -1807,7 +1780,6 @@ export function decodeQueueRespSlice(
   buf: Buffer,
   bodyStart: number,
   bodyEnd: number,
-  protoVersion = VERSION,
 ): { id: number; reply: QueueReply } {
   const r = SHARED_READER.reset(buf, bodyStart, bodyEnd);
   const id = r.u32();
@@ -1825,7 +1797,7 @@ export function decodeQueueRespSlice(
     const messages: Delivered[] = new Array(n);
     for (let i = 0; i < n; i++) {
       const seq = r.u64();
-      const timeMs = r.timestampMs(protoVersion, false);
+      const timeMs = r.timestampMs();
       const deliveries = r.u32();
       const subject = r.str();
       const replyTo = r.str();
@@ -1844,11 +1816,11 @@ export function decodeQueueRespSlice(
     const more = r.u8() !== 0;
     const n = r.count16(24);
     const messages: PeekedMessage[] = new Array(n);
-    for (let i = 0; i < n; i++) messages[i] = readPeekedMessage(r, protoVersion);
+    for (let i = 0; i < n; i++) messages[i] = readPeekedMessage(r);
     reply = { kind: 'peeked', first, last, total, bytes, more, messages };
   } else if (kind === 5) {
     const present = r.u8() !== 0;
-    reply = { kind: 'message', message: present ? readPeekedMessage(r, protoVersion) : undefined };
+    reply = { kind: 'message', message: present ? readPeekedMessage(r) : undefined };
   } else if (kind === 6) {
     reply = { kind: 'deleted', deleted: r.u64(), freedBytes: r.u64() };
   } else if (kind === 7) {
@@ -1868,9 +1840,9 @@ export function decodeQueueRespSlice(
   return { id, reply };
 }
 
-function readPeekedMessage(r: SliceReader, protoVersion: number): PeekedMessage {
+function readPeekedMessage(r: SliceReader): PeekedMessage {
   const seq = r.u64();
-  const time = r.timestampDateVersion(protoVersion, false);
+  const time = r.timestampDate();
   const subject = r.str();
   const replyTo = r.str();
   const msgId = r.str();
@@ -1885,7 +1857,6 @@ export function decodeLockRespSlice(
   buf: Buffer,
   bodyStart: number,
   bodyEnd: number,
-  protoVersion = VERSION,
 ): { id: number; reply: LockReply } {
   const r = SHARED_READER.reset(buf, bodyStart, bodyEnd);
   const id = r.u32();
@@ -1915,7 +1886,7 @@ export function decodeLockRespSlice(
           token: r.u64(),
           write: r.u8() !== 0,
           owner: r.str(),
-          since: r.timestampDateVersion(protoVersion, true),
+          since: r.timestampDate(),
           leaseLeftMs: Number(r.u64()),
           session: r.u64(),
         };
@@ -1933,7 +1904,6 @@ export function decodeTimerRespSlice(
   buf: Buffer,
   bodyStart: number,
   bodyEnd: number,
-  protoVersion = VERSION,
 ): { id: number; reply: TimerReply } {
   const r = SHARED_READER.reset(buf, bodyStart, bodyEnd);
   const id = r.u32();
@@ -1942,7 +1912,7 @@ export function decodeTimerRespSlice(
   if (kind === 0) {
     reply = { kind: 'error', code: r.u8(), message: r.str() };
   } else if (kind === 1) {
-    reply = { kind: 'delayed', at: r.timestampDateVersion(protoVersion, true), replaced: r.u8() !== 0 };
+    reply = { kind: 'delayed', at: r.timestampDate(), replaced: r.u8() !== 0 };
   } else if (kind === 2) {
     reply = { kind: 'cancelled', found: r.u8() !== 0 };
   } else {
@@ -2187,7 +2157,7 @@ export class SqlAnswerBuilder {
 }
 
 /** Decode a complete server frame (type byte + body) into a tagged `Frame` union. */
-export function decode(frame: Uint8Array, protoVersion = VERSION): Frame {
+export function decode(frame: Uint8Array): Frame {
   const b = asBuffer(frame);
   if (b.length === 0) throw new Error('truncated frame');
   const type = b[0]!;
@@ -2203,9 +2173,9 @@ export function decode(frame: Uint8Array, protoVersion = VERSION): Frame {
     case T_ERR:
       return { type: 'err', ...decodeErrSlice(b, 1, b.length) };
     case T_KV_RESP:
-      return { type: 'kv', ...decodeKvRespSlice(b, 1, b.length, protoVersion) };
+      return { type: 'kv', ...decodeKvRespSlice(b, 1, b.length) };
     case T_Q_RESP:
-      return { type: 'queue', ...decodeQueueRespSlice(b, 1, b.length, protoVersion) };
+      return { type: 'queue', ...decodeQueueRespSlice(b, 1, b.length) };
     case T_SEARCH_RESP:
       return { type: 'search', ...decodeSearchRespSlice(b, 1, b.length) };
     case T_SEARCH_CHUNK:
@@ -2221,9 +2191,9 @@ export function decode(frame: Uint8Array, protoVersion = VERSION): Frame {
       return { type: 'sql_chunk', id: r.u32(), kind: r.u8(), body: r.rest() };
     }
     case T_LOCK_RESP:
-      return { type: 'lock', ...decodeLockRespSlice(b, 1, b.length, protoVersion) };
+      return { type: 'lock', ...decodeLockRespSlice(b, 1, b.length) };
     case T_TIMER_RESP:
-      return { type: 'timer', ...decodeTimerRespSlice(b, 1, b.length, protoVersion) };
+      return { type: 'timer', ...decodeTimerRespSlice(b, 1, b.length) };
     case T_PING:
       return { type: 'ping' };
     case T_PONG:

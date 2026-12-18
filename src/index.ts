@@ -295,7 +295,6 @@ export {
   V_TIMESTAMPTZ,
   V_TRUE,
   VERSION,
-  VERSION_TIMESTAMPS_US,
   newInbox,
   parseOptTimestamp,
   parseTimestamp,

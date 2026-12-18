@@ -156,7 +156,6 @@ export {
   parseKvEvent,
   parseDeadLetterHeaders,
   VERSION,
-  VERSION_TIMESTAMPS_US,
   newInbox,
   parseOptTimestamp,
   parseTimestamp,
