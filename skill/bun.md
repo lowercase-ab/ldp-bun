@@ -169,7 +169,7 @@ const queues = await client.listQueues(); // live messageCount, bytesUsed, activ
 const dlq = client.queue('dlq_mail');
 const { messages } = await dlq.peek({ fromSeq: 1n, limit: 50 });       // also dlq.get(seq) (read_only OK)
 for (const m of messages) {
-  // m.time is Unix seconds (bigint)
+  // m.time is Date (UTC)
   const meta = parseDeadLetterHeaders(m.headers);                      // originQueue, consumer, subject, seq, deliveries, msgId
 }
 await dlq.requeue({ seqs: [messages[0]!.seq], delete: true });         // or dlq.requeueAll({ consumerFilter, limit, delete })
@@ -730,9 +730,9 @@ is in `ldp/docs/actors-workflows.md`.
 ## Delayed messages and schedules
 
 ```ts
-// Published by the cluster later (at most 30 days), like publishStored, with header `ldp-tick`
-const { atMs, replaced } = await client.publishDelayed('reminders.send', { user: 7 }, {
-  delayMs: 15 * 60_000,      // or at: new Date(...) / epoch ms
+// Published by the cluster later (at most 30 days), like publishStored, with header `ldp-tick` (UTC RFC 3339)
+const { at, replaced } = await client.publishDelayed('reminders.send', { user: 7 }, {
+  delayMs: 15 * 60_000,      // or at: new Date(...) / RFC 3339 string / epoch ms
   msgId: 'reminder_7',     // replaces one waiting with this id; also the message id when sent
 });
 await client.cancelDelayed('reminder_7');   // true if it was waiting
@@ -746,7 +746,7 @@ const { applied, schedule } = await client.ensureSchedule('cleanup', {
   headers: { 'content-type': 'application/json' },
 });
 await client.getSchedule('cleanup');        // ScheduleInfo | null
-await client.listSchedules();               // nextMs, fired, missedTicks, lastFiredMs, lastError
+await client.listSchedules();               // nextAt, fired, missedTicks, lastFiredAt, createdAt, lastError
 await client.pauseSchedule('cleanup'); await client.resumeSchedule('cleanup');
 await client.runSchedule('cleanup');        // publish now
 await client.deleteSchedule('cleanup');

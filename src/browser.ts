@@ -156,7 +156,13 @@ export {
   parseKvEvent,
   parseDeadLetterHeaders,
   VERSION,
+  VERSION_TIMESTAMPS_US,
   newInbox,
+  parseOptTimestamp,
+  parseTimestamp,
+  toRfc3339,
+  toTimestampDate,
+  toUnixMicros,
   validateHeaders,
 } from './types.ts';
 export type {
@@ -300,6 +306,7 @@ export type {
   SyncStatus,
   SyncTargetStatus,
   SyncsStatus,
+  TimestampInput,
   TransactionOptions,
   TxSession,
   VectorQuery,

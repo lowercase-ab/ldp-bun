@@ -295,7 +295,13 @@ export {
   V_TIMESTAMPTZ,
   V_TRUE,
   VERSION,
+  VERSION_TIMESTAMPS_US,
   newInbox,
+  parseOptTimestamp,
+  parseTimestamp,
+  toRfc3339,
+  toTimestampDate,
+  toUnixMicros,
   validateHeaders,
 } from './types.ts';
 export type {
@@ -437,6 +443,7 @@ export type {
   SyncsStatus,
   TimerOp,
   TimerReply,
+  TimestampInput,
   SqlValue,
   SqlWireAnswer,
   StoredPublishOptions,

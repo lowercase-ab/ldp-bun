@@ -84,7 +84,7 @@ Catalog & collection HTTP routes under `/v1/namespaces/{ns}`:
 - `PUT /catalogs/{catalog}` `{"tolerance"?, "readReplicas"?}` → `201` (`created`) or `200` (`updated` | `unchanged`) with `{"applied", "catalog"}`
 - `DELETE /catalogs/{catalog}` → `200` (deleted) or `404`
 - `GET /catalogs/{catalog}/collections` → `{"collections": [...]}`
-- `GET /catalogs/{catalog}/collections/{name}` → collection info (`name`, `created` in Unix seconds, `fields`, `documents`, `segments`, `index_bytes`, `schema_version`, `reindexing`, `unfit_documents`, `unfit_example`)
+- `GET /catalogs/{catalog}/collections/{name}` → collection info (`name`, `createdAt` in UTC RFC 3339, `fields`, `documents`, `segments`, `index_bytes`, `schema_version`, `reindexing`, `unfit_documents`, `unfit_example`)
 - `PUT /catalogs/{catalog}/collections/{name}` `{"fields": [...]}` → `201` (`created`) or `200` (`updated` | `unchanged`) with `{"applied", "collection"}`
 - `POST /catalogs/{catalog}/collections/{name}/schema/diff` `{"fields": [...]}` → non-mutating `SchemaDiff` (`read_only` allowed: `exists`, `inSync`, `schemaVersion`, `added`, `removed`, `changed`, `unchanged`, `reindexRequired`; also pure `diffCollectionSchema` / `diff_collection_schema` and `waitReady` / `wait_ready`)
 - `DELETE /catalogs/{catalog}/collections/{name}` → `{"ok": true, "deleted": true|false}`

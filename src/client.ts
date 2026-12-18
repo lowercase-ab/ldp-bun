@@ -43,7 +43,7 @@ import {
   runWithSpan,
   spanToTraceHeader,
 } from './otel.ts';
-import { PING, type WireKvBatchItem, decodeUtf8, encodePub } from './proto.ts';
+import { DecodedDelivered, DecodedKvEntry, PING, type WireKvBatchItem, decodeUtf8, encodePub } from './proto.ts';
 import * as sw from './searchwire.ts';
 import { InFlightDisconnectError, parseAddr, TcpConn, type TcpSqlStream } from './socket.ts';
 import { NO_PIN, splitPin } from './tls.ts';
@@ -198,6 +198,7 @@ import {
   newInbox,
   normalizeHeaders,
   parseDeadLetterHeaders,
+  toTimestampDate,
   validateHeaders,
 } from './types.ts';
 import type { CollectionDef, FieldDef } from './schema.ts';
@@ -326,15 +327,25 @@ class MessageImpl implements Message {
 
 class KvValueImpl implements KvValue {
   readonly version: bigint;
-  readonly time: bigint;
+  private readonly _timeMs: number;
+  private _timeDate?: Date;
   readonly headers: Headers;
   readonly value: Uint8Array;
 
   constructor(entry: KvEntry) {
     this.version = entry.version;
-    this.time = entry.time;
+    this._timeMs = entry instanceof DecodedKvEntry ? entry._timeMs : entry.time.getTime();
     this.headers = entry.headers;
     this.value = entry.value;
+  }
+
+  get time(): Date {
+    return (this._timeDate ??= new Date(this._timeMs));
+  }
+
+  static {
+    const desc = Object.getOwnPropertyDescriptor(KvValueImpl.prototype, 'time');
+    if (desc) Object.defineProperty(KvValueImpl.prototype, 'time', { ...desc, enumerable: true });
   }
 
   text(): string {
@@ -375,7 +386,8 @@ class KvScanItemImpl implements KvScanItem {
 
 class DeliveredMessageImpl implements DeliveredMessage {
   readonly seq: bigint;
-  readonly time: bigint;
+  private readonly _timeMs: number;
+  private _timeDate?: Date;
   readonly deliveries: number;
   readonly subject: string;
   readonly reply?: string;
@@ -387,12 +399,21 @@ class DeliveredMessageImpl implements DeliveredMessage {
     m: Delivered,
   ) {
     this.seq = m.seq;
-    this.time = m.time;
+    this._timeMs = m instanceof DecodedDelivered ? m._timeMs : m.time.getTime();
     this.deliveries = m.deliveries;
     this.subject = m.subject;
     if (m.reply !== undefined) this.reply = m.reply;
     this.headers = m.headers;
     this.payload = m.payload;
+  }
+
+  get time(): Date {
+    return (this._timeDate ??= new Date(this._timeMs));
+  }
+
+  static {
+    const desc = Object.getOwnPropertyDescriptor(DeliveredMessageImpl.prototype, 'time');
+    if (desc) Object.defineProperty(DeliveredMessageImpl.prototype, 'time', { ...desc, enumerable: true });
   }
 
   text(): string {
@@ -428,7 +449,7 @@ class DeliveredMessageImpl implements DeliveredMessage {
 
 class PeekedQueueMessageImpl implements PeekedQueueMessage {
   readonly seq: bigint;
-  readonly time: bigint;
+  readonly time: Date;
   readonly subject: string;
   readonly reply?: string;
   readonly msgId: string;
@@ -2606,7 +2627,7 @@ export class Client implements AsyncDisposable {
     if (byteLengthOf(encoded.data) > this.maxPayload) {
       throw new RangeError(`payload larger than ${this.maxPayload} bytes`);
     }
-    const at = opts.at === undefined ? 0 : Math.max(1, typeof opts.at === 'number' ? opts.at : opts.at.getTime());
+    const at = opts.at === undefined ? null : toTimestampDate(opts.at);
     const reply = await this.timerRequest({
       op: 'delay',
       subject,
@@ -2615,11 +2636,11 @@ export class Client implements AsyncDisposable {
       headers: encoded.headers,
       payload: encoded.data,
       delayMs: Math.max(0, opts.delayMs ?? 0),
-      atMs: at,
+      at,
       sync: Boolean(opts.sync),
     });
     if (reply.kind !== 'delayed') throw new TimerError('unexpected reply', 0);
-    return { atMs: reply.atMs, replaced: reply.replaced };
+    return { at: reply.at, replaced: reply.replaced };
   }
 
   /** Take back the delayed message waiting with `msgId`: `false` if none was. */

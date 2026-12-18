@@ -133,16 +133,16 @@ All routes, schema types, query syntax, facets and cross-catalog links: [search.
 ## Delayed messages and schedules
 
 A publish with `Ldp-Delay: <duration: 500ms / 30s / 5m / 1h30m>` (or `?delay=`) or
-`Ldp-Deliver-At: <epoch ms or RFC 3339>` is kept by the cluster and sent
-when due (at most 30 days), answering 202 `{"ok","atMs","replaced"}`.
+`Ldp-Deliver-At: <RFC 3339 or epoch ms>` is kept by the cluster and sent
+when due (at most 30 days), answering 202 `{"ok","at","replaced"}` (`at` is UTC RFC 3339).
 `Ldp-Msg-Id` replaces a delayed message waiting with that id.
 
 | Request | Answer |
 | --- | --- |
 | `DELETE /v1/namespaces/{ns}/delayed/{msg_id}` | `{"ok","found"}` |
-| `GET /v1/namespaces/{ns}/delayed?limit=100` | `{"delayed":[{due_ms,subject,msg_id,headers,size,created_ms}],"more"}` |
+| `GET /v1/namespaces/{ns}/delayed?limit=100` | `{"delayed":[{dueAt,subject,msgId,headers,size,createdAt}],"more"}` |
 | `PUT /v1/namespaces/{ns}/schedules/{name}` `{"subject","every":"5m"\|ms \| "cron","timezone","missed":"skip"\|"latest"\|"all","headers":{…},"payload"\|"payload_base64","paused"}` (read-write) | 201/200 `{"applied","schedule"}` |
-| `GET /v1/namespaces/{ns}/schedules` · `GET …/schedules/{name}` | `{"schedules":[…]}` · the schedule (`next_ms`, `fired`, `missed_ticks`, `last_fired_ms`, `last_error`) |
+| `GET /v1/namespaces/{ns}/schedules` · `GET …/schedules/{name}` | `{"schedules":[…]}` · the schedule (`nextAt`, `fired`, `missedTicks`, `lastFiredAt`, `createdAt`, `lastError`) |
 | `POST …/schedules/{name}/pause` · `/resume` · `/run` (read-write) | the schedule |
 | `DELETE …/schedules/{name}` (read-write) | 200; 404 none |
 

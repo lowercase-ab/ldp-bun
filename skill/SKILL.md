@@ -167,11 +167,11 @@ schedules. Never catch `403` to hide missing containers.
   `publish_delayed` / `Ldp-Delay`, at most 30 days) goes out once due, never
   early, at least once; an id replaces or cancels it. A schedule publishes on
   an interval or cron **once per tick across the cluster**, with headers
-  `ldp-tick` and `ldp-schedule` and the id `schedule:<name>:<tick>`; its
+  `ldp-tick` (UTC RFC 3339) and `ldp-schedule` and the id `schedule:<name>:<tick>`; its
   `missed` setting (`skip` default, `latest`, `all`) decides what late ticks
   do. Ticks may overlap slow work: take a lock in the handler if they must
   not.
-- **Headers** travel with messages and key-value values: lowercase
+- **Timestamps and headers.** Instants use one UTC microsecond model (`ldp_client::Timestamp` in Rust, `Date` in Bun/TypeScript, and UTC RFC 3339 `*At`/`at` strings in HTTP JSON and `ldp-time`/`ldp-tick` headers). Headers travel with messages and key-value values: lowercase
   kebab-case names, most often `content-type`. At most 64 headers, 16 KiB.
 - **Versions must match.** Client and server must be the same release (the
   wire protocol version is checked on connect). Install clients from the git

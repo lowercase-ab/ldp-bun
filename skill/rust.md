@@ -130,7 +130,7 @@ let queues = client.list_queues().await?;        // live message_count, bytes_us
 let dlq = client.queue("dlq_mail");
 let peeked = dlq.peek(&PeekOptions::default()).await?; // also dlq.get(seq) (read_only OK)
 for m in &peeked.messages {
-    // m.time is Unix seconds (u64)
+    // m.time is ldp_client::Timestamp (UTC microseconds; Display/FromStr RFC 3339)
     let _meta = parse_dead_letter_headers(&m.headers); // origin_queue, consumer, subject, seq, deliveries, msg_id
 }
 dlq.requeue(&RequeueOptions::default()).await?;        // or requeue_all; delete source entries cleanly
@@ -154,7 +154,7 @@ users.put_with("users/42", &json, r#"{"name":"Ada"}"#, Some(v), None).await?; //
 users.put_sync("k", "v").await?;                                 // + fdatasync (also put_sync_with, delete_sync, delete_sync_if)
 
 if let Some(e) = users.get("users/42").await? {                  // strong read; get_stale for any replica
-    // e.version, e.time, e.headers, e.value (Bytes), e.text()?, e.json::<T>()? (feature `json`)
+    // e.version, e.time (Timestamp), e.headers, e.value (Bytes), e.text()?, e.json::<T>()? (feature `json`)
 }
 let (page, more) = users.scan("users/", "users0", 100).await?;  // [start, end) in key order; "" end = no bound; scan_stale
 users.delete("users/42").await?;
@@ -447,12 +447,12 @@ cross-catalog links, disjunctive facets, vector and geo search:
 ```rust
 use ldp_client::{DelayOptions, Missed, ScheduleSpec};
 
-// Published by the cluster later (at most 30 days), like publish_stored, with header `ldp-tick`
+// Published by the cluster later (at most 30 days), like publish_stored, with header `ldp-tick` (UTC RFC 3339)
 let d = client.publish_delayed("reminders.send", r#"{"user":7}"#, DelayOptions {
-    delay: Duration::from_secs(900),   // or at: Some(SystemTime)
+    delay: Duration::from_secs(900),   // or .at(Timestamp::now() + ...) / SystemTime / jiff::Timestamp
     msg_id: "reminder_7".into(),       // replaces one waiting with this id
     ..Default::default()
-}).await?;                             // d.at_ms, d.replaced
+}).await?;                             // d.at (Timestamp), d.replaced
 client.publish_after("jobs.retry", Duration::from_secs(30), "x").await?;
 client.cancel_delayed("reminder_7").await?;   // true if it was waiting
 
@@ -462,7 +462,7 @@ client.ensure_schedule("cleanup", ScheduleSpec::every("jobs.cleanup", Duration::
 client.ensure_schedule("report", ScheduleSpec::cron("reports.daily", "0 6 * * mon-fri")
     .timezone("Europe/Stockholm").missed(Missed::Latest)).await?;
 client.get_schedule("cleanup").await?; // Option<ScheduleInfo>
-client.list_schedules().await?;        // next_ms, fired, missed_ticks, last_fired_ms, last_error
+client.list_schedules().await?;        // next_at, fired, missed_ticks, last_fired_at, created_at, last_error
 client.pause_schedule("cleanup").await?; client.resume_schedule("cleanup").await?;
 client.run_schedule("cleanup").await?; // publish now
 client.delete_schedule("cleanup").await?;

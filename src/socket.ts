@@ -392,12 +392,17 @@ export class TcpConn {
 
   // Connection metadata populated by CONNECTED
   info!: ConnectedInfo;
+  private _protocolVersion = VERSION;
   cluster = '';
   node = '';
   role: Role = 'read_only';
   maxPayload = DEFAULT_MAX_PAYLOAD;
   supportsTrace = false;
   initialRoutes: { epoch: bigint; routes: Route[] } | null = null;
+
+  get protocolVersion(): number {
+    return this._protocolVersion;
+  }
 
   // Request tracking (wrapping non-zero u32 IDs)
   private nextId = 0;
@@ -725,6 +730,7 @@ export class TcpConn {
           return;
         }
         this.info = info;
+        this._protocolVersion = info.version;
         this.cluster = info.cluster;
         this.node = info.node;
         this.role = info.role;
@@ -749,7 +755,7 @@ export class TcpConn {
 
     switch (tag) {
       case T_KV_RESP: {
-        const { id, reply } = decodeKvRespSlice(buf, bodyStart, bodyEnd);
+        const { id, reply } = decodeKvRespSlice(buf, bodyStart, bodyEnd, this._protocolVersion);
         const p = this.kvPending.get(id);
         if (p) {
           this.kvPending.delete(id);
@@ -758,7 +764,7 @@ export class TcpConn {
         return;
       }
       case T_Q_RESP: {
-        const { id, reply } = decodeQueueRespSlice(buf, bodyStart, bodyEnd);
+        const { id, reply } = decodeQueueRespSlice(buf, bodyStart, bodyEnd, this._protocolVersion);
         const p = this.queuePending.get(id);
         if (p) {
           this.queuePending.delete(id);
@@ -875,7 +881,7 @@ export class TcpConn {
         if (p) {
           this.searchPending.delete(id);
           try {
-            p.resolve(decodeSearchReply(body));
+            p.resolve(decodeSearchReply(body, this._protocolVersion));
           } catch (e) {
             p.reject(e instanceof Error ? e : new Error(String(e)));
           }
@@ -906,7 +912,7 @@ export class TcpConn {
               }
             }
             try {
-              p.resolve(decodeSearchReply(full));
+              p.resolve(decodeSearchReply(full, this._protocolVersion));
             } catch (e) {
               p.reject(e instanceof Error ? e : new Error(String(e)));
             }
@@ -924,7 +930,7 @@ export class TcpConn {
         return;
       }
       case T_LOCK_RESP: {
-        const { id, reply } = decodeLockRespSlice(buf, bodyStart, bodyEnd);
+        const { id, reply } = decodeLockRespSlice(buf, bodyStart, bodyEnd, this._protocolVersion);
         const p = this.lockPending.get(id);
         if (p) {
           this.lockPending.delete(id);
@@ -933,7 +939,7 @@ export class TcpConn {
         return;
       }
       case T_TIMER_RESP: {
-        const { id, reply } = decodeTimerRespSlice(buf, bodyStart, bodyEnd);
+        const { id, reply } = decodeTimerRespSlice(buf, bodyStart, bodyEnd, this._protocolVersion);
         const p = this.timerPending.get(id);
         if (p) {
           this.timerPending.delete(id);
@@ -1654,7 +1660,7 @@ export class TcpConn {
     const mark = this.writer.len;
     try {
       this.writeTracePrefix(trace);
-      const len = writeTimer(this.writer, id, op);
+      const len = writeTimer(this.writer, id, op, this._protocolVersion);
       if (len > this.maxPayload + FRAME_OVERHEAD) {
         this.writer.truncate(mark);
         return Promise.reject(new RangeError(`request larger than ${this.maxPayload} bytes`));

@@ -12,9 +12,103 @@ import type {
 } from './typed.ts';
 
 /** Newest binary protocol version this client speaks. */
-export const VERSION = 20;
+export const VERSION = 21;
 /** Oldest binary protocol version this client still speaks. */
 export const MIN_VERSION = 19;
+/** Protocol version that switched wire timestamps from seconds/ms to `i64` UTC microseconds. */
+export const VERSION_TIMESTAMPS_US = 21;
+
+/** Input accepted when specifying a point in time (`Date`, RFC 3339 string, or epoch ms). */
+export type TimestampInput = Date | string | number;
+
+const US_THRESHOLD_NUM = 100_000_000_000_000;
+const US_THRESHOLD_BIG = 100_000_000_000_000n;
+
+/**
+ * Decode an LDP timestamp from RFC 3339 text, numeric epoch microseconds (`>= 1e14`),
+ * or legacy Unix seconds (`legacyIsMs = false`) / milliseconds (`legacyIsMs = true`) into a `Date`.
+ */
+export function parseTimestamp(value: unknown, legacyIsMs = false): Date {
+  if (value instanceof Date) return value;
+  if (typeof value === 'string') {
+    const s = value.trim();
+    if (s.length === 0) return new Date(0);
+    if (/^-?\d+$/.test(s)) {
+      const n = BigInt(s);
+      const abs = n < 0n ? -n : n;
+      if (abs >= US_THRESHOLD_BIG) {
+        const ms = n >= 0n ? n / 1000n : (n - 999n) / 1000n;
+        return new Date(Number(ms));
+      }
+      return new Date(Number(legacyIsMs ? n : n * 1000n));
+    }
+    const ms = Date.parse(s);
+    return Number.isNaN(ms) ? new Date(0) : new Date(ms);
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return new Date(0);
+    if (Math.abs(value) >= US_THRESHOLD_NUM) {
+      return new Date(Math.floor(value / 1000));
+    }
+    return new Date(legacyIsMs ? value : value * 1000);
+  }
+  if (typeof value === 'bigint') {
+    const abs = value < 0n ? -value : value;
+    if (abs >= US_THRESHOLD_BIG) {
+      const ms = value >= 0n ? value / 1000n : (value - 999n) / 1000n;
+      return new Date(Number(ms));
+    }
+    return new Date(Number(legacyIsMs ? value : value * 1000n));
+  }
+  return new Date(0);
+}
+
+/** Decode an optional LDP timestamp (`null` / `undefined` / `""` / `0` becomes `null`). */
+export function parseOptTimestamp(value: unknown, legacyIsMs = false): Date | null {
+  if (value === null || value === undefined || value === '' || value === 0 || value === 0n) {
+    return null;
+  }
+  const d = parseTimestamp(value, legacyIsMs);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** Validate and normalize a user-supplied `TimestampInput` (`Date`, RFC 3339 string, or epoch ms) into a `Date`. */
+export function toTimestampDate(input: TimestampInput): Date {
+  if (input instanceof Date) {
+    if (Number.isNaN(input.getTime())) throw new RangeError('invalid timestamp');
+    return input;
+  }
+  if (typeof input === 'string') {
+    const ms = Date.parse(input);
+    if (Number.isNaN(ms)) throw new RangeError(`invalid timestamp: ${input}`);
+    return new Date(ms);
+  }
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input)) throw new RangeError(`invalid timestamp: ${input}`);
+    return new Date(Math.trunc(input));
+  }
+  throw new RangeError('invalid timestamp');
+}
+
+/** Convert a `TimestampInput` to signed UTC microseconds since `1970-01-01T00:00:00Z`. */
+export function toUnixMicros(input: TimestampInput): bigint {
+  if (typeof input === 'string') {
+    const ms = Date.parse(input);
+    if (Number.isNaN(ms)) throw new RangeError(`invalid timestamp: ${input}`);
+    const m = /\.(\d+)(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(input.trim());
+    let subMsUs = 0;
+    if (m && m[1] && m[1].length > 3) {
+      subMsUs = Number(m[1].slice(3, 6).padEnd(3, '0'));
+    }
+    return BigInt(Math.floor(ms)) * 1000n + BigInt(subMsUs);
+  }
+  return BigInt(Math.trunc(toTimestampDate(input).getTime())) * 1000n;
+}
+
+/** Format a `TimestampInput` as a UTC RFC 3339 string. */
+export function toRfc3339(input: TimestampInput): string {
+  return toTimestampDate(input).toISOString();
+}
 /** Capability bit: server supports `SQL_FLAG_BEGIN` (piggybacked `BEGIN` on first SQL statement). */
 export const FEAT_SQL_BEGIN = 1n;
 /** Capability bit: server accepts `T_TRACE` (`0x07`) W3C traceparent prefix frames. */
@@ -584,8 +678,8 @@ export interface Subscription extends AsyncIterable<Message>, Disposable {
 
 export interface KvEntry {
   version: bigint;
-  /** Unix timestamp in seconds when this entry was written. */
-  time: bigint;
+  /** UTC timestamp when this entry was written. */
+  time: Date;
   headers: Headers;
   value: Uint8Array;
 }
@@ -694,7 +788,7 @@ export const KEY_BASE64_HEADER = 'ldp-key-base64';
 export const OP_HEADER = 'ldp-op';
 /** Header carrying the monotonic KV entry version (u64 as base-10 string). */
 export const VERSION_HEADER = 'ldp-version';
-/** Header carrying the mutation timestamp (Unix seconds as base-10 string). */
+/** Header carrying the mutation timestamp (UTC RFC 3339 string, or legacy Unix seconds/microseconds). */
 export const TIME_HEADER = 'ldp-time';
 
 /** What happened to a key in a KV-published message (`<prefix>.<op>`). */
@@ -707,8 +801,8 @@ export interface KvEvent {
   keyText(): string;
   op: KvEventOp;
   version: bigint;
-  /** Unix timestamp in seconds when the mutation occurred. */
-  time: bigint;
+  /** UTC timestamp when the mutation occurred. */
+  time: Date;
 }
 
 const kvEventTextEncoder = new TextEncoder();
@@ -746,11 +840,20 @@ export function parseKvEvent(msg: { headers: Headers } | Headers): KvEvent | nul
   if (op !== 'put' && op !== 'delete' && op !== 'expire' && op !== 'evict') {
     return null;
   }
-  if (!/^\d+$/.test(versionRaw) || !/^\d+$/.test(timeRaw)) {
+  if (!/^\d+$/.test(versionRaw)) {
     return null;
   }
   const version = BigInt(versionRaw);
-  const time = BigInt(timeRaw);
+  const timeTrimmed = timeRaw.trim();
+  if (timeTrimmed.length === 0) return null;
+  let time: Date;
+  if (/^-?\d+$/.test(timeTrimmed)) {
+    time = parseTimestamp(timeTrimmed, false);
+  } else {
+    const ms = Date.parse(timeTrimmed);
+    if (Number.isNaN(ms)) return null;
+    time = new Date(ms);
+  }
   let key: Uint8Array;
   const keyTextVal = findHeader(headers, KEY_HEADER);
   if (keyTextVal !== undefined) {
@@ -823,8 +926,8 @@ export function parseDeadLetterHeaders(msg: { headers: Headers } | Headers): Dea
 
 export interface Delivered {
   seq: bigint;
-  /** Unix timestamp in seconds when the message was stored. */
-  time: bigint;
+  /** UTC timestamp when the message was stored. */
+  time: Date;
   deliveries: number;
   subject: string;
   reply?: string;
@@ -844,8 +947,8 @@ export interface DeliveredMessage extends Delivered {
 
 export interface PeekedMessage {
   seq: bigint;
-  /** Unix timestamp in seconds when the message was stored. */
-  time: bigint;
+  /** UTC timestamp when the message was stored. */
+  time: Date;
   subject: string;
   reply?: string;
   msgId: string;
@@ -853,7 +956,7 @@ export interface PeekedMessage {
   payload: Uint8Array;
 }
 
-/** Kept message inspected read-only via `queue.peek()` or `queue.get()` (`time` is Unix seconds). */
+/** Kept message inspected read-only via `queue.peek()` or `queue.get()`. */
 export interface PeekedQueueMessage extends PeekedMessage {
   text(): string;
   json<T = unknown>(): T;
@@ -1246,8 +1349,8 @@ export interface CollectionSpec {
 
 export interface CollectionInfo {
   name: string;
-  /** Creation time as Unix seconds. */
-  created: number;
+  /** UTC creation timestamp. */
+  createdAt: Date;
   fields: FieldSpec[];
   documents: number;
   segments: number;
@@ -1484,7 +1587,7 @@ export interface KvInfo {
   whenFull: KvWhenFull;
   /** Subject prefix this key-value publishes updates to (`null`: none). */
   publishTo: string | null;
-  created: number;
+  createdAt: Date;
   createdBy: string;
 }
 
@@ -1523,7 +1626,7 @@ export interface ConsumerInfo {
   rateLimit: RateLimit | null;
   maxInFlight: number;
   activeFetchers: number;
-  lastActiveMs: number;
+  lastActiveAt: Date | null;
 }
 
 export type QueueHealth = 'in_sync' | 'catching_up' | 'no_leader' | (string & {});
@@ -1579,7 +1682,7 @@ export interface QueueInfo {
   first: number;
   last: number;
   consumers: ConsumerInfo[];
-  created: number;
+  createdAt: Date;
   createdBy: string;
 }
 
@@ -1606,7 +1709,7 @@ export interface DatabaseInfo {
   /** Whether continuous backups are enabled for this database. */
   backup: boolean;
   views?: boolean;
-  created: number;
+  createdAt: Date;
   createdBy: string;
 }
 
@@ -1628,7 +1731,7 @@ export interface CatalogInfo {
   tolerance: number | null;
   /** Set on the catalog itself (`null`: inherited). */
   readReplicas: ReadReplicasSetting | null;
-  created: number;
+  createdAt: Date;
   createdBy: string;
 }
 
@@ -1676,7 +1779,7 @@ export interface LockHolderInfo {
   token: bigint;
   write: boolean;
   owner: string;
-  since: number;
+  since: Date;
   leaseLeftMs: number;
   /** `0n` for standalone locks; non-zero when held under a lock session. */
   session: bigint;
@@ -1762,7 +1865,7 @@ export type LockReply =
 
 /** The longest a message may be delayed: 30 days. */
 export const MAX_DELAY_MS = 30 * 24 * 3600 * 1000;
-/** Header on a delayed message or schedule tick: when it was due (ms since the epoch). */
+/** Header on a delayed message or schedule tick: UTC RFC 3339 timestamp when due (or legacy ms). */
 export const TICK_HEADER = 'ldp-tick';
 /** Header on a schedule tick: the schedule's name. */
 export const SCHEDULE_HEADER = 'ldp-schedule';
@@ -1770,8 +1873,8 @@ export const SCHEDULE_HEADER = 'ldp-schedule';
 export interface DelayOptions {
   /** Milliseconds from now (ignored with `at`). */
   delayMs?: number;
-  /** Publish at this time instead (a `Date` or ms since the epoch). */
-  at?: Date | number;
+  /** Publish at this time instead (`Date`, RFC 3339 string, or epoch ms). */
+  at?: TimestampInput;
   /** Replaces a delayed message waiting with this id (and is its id when sent). */
   msgId?: string;
   headers?: HeadersInput;
@@ -1781,8 +1884,8 @@ export interface DelayOptions {
 }
 
 export interface DelayedResult {
-  /** When it goes out (ms since the epoch). */
-  atMs: number;
+  /** When it goes out. */
+  at: Date;
   /** It replaced a delayed message waiting with its id. */
   replaced: boolean;
 }
@@ -1796,14 +1899,14 @@ export type TimerOp =
       headers: Headers;
       payload: Uint8Array | string;
       delayMs: number;
-      atMs: number;
+      at: Date | null;
       sync: boolean;
     }
   | { op: 'cancel'; msgId: string };
 
 export type TimerReply =
   | { kind: 'error'; code: number; message: string }
-  | { kind: 'delayed'; atMs: number; replaced: boolean }
+  | { kind: 'delayed'; at: Date; replaced: boolean }
   | { kind: 'cancelled'; found: boolean };
 
 /** What a schedule does with ticks it could not fire on time. */
@@ -1834,13 +1937,13 @@ export interface ScheduleInfo {
   timezone: string;
   missed: ScheduleMissed;
   paused: boolean;
-  /** When it fires next (ms since the epoch), or null. */
-  nextMs: number | null;
+  /** When it fires next, or null. */
+  nextAt: Date | null;
   fired: number;
   missedTicks: number;
-  lastFiredMs: number | null;
+  lastFiredAt: Date | null;
   lastError: string | null;
-  created: number;
+  createdAt: Date;
   createdBy: string;
 }
 
@@ -1941,7 +2044,7 @@ export interface OutboxDrop {
   lane: string;
   docId?: string;
   error: string;
-  atMs: number;
+  at: Date;
 }
 
 export interface OutboxStatus {

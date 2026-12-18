@@ -94,7 +94,7 @@ await client.queue('jobs').deleteConsumer('old_workers');
 const users = client.kv('users');
 const v = await users.put('users/42', '{"name":"Ada"}', { headers: { 'content-type': 'application/json' }, ttlSecs: 3600 });
 await users.put('users/42', '{"name":"Ada L"}', { expect: v });       // CAS; 0n = create-only
-const e = await users.get('users/42');           // { version, time, headers, value, text(), json() } | null
+const e = await users.get('users/42');           // { version, time: Date, headers, value, text(), json() } | null
 await users.getStale('users/42');
 const page = await users.scan({ start: 'users/', end: 'users0', limit: 100 });  // { items: [{ key, keyText(), entry }], more }
 await users.scanStale({ start: 'users/' });
@@ -193,7 +193,7 @@ try {
 const activeLocks = await client.listLocks('actors/shard/'); // works with read_only tokens too
 
 // Delayed messages and schedules (see bun.md: same API)
-await client.publishDelayed('reminders.send', '{"user":7}', { delayMs: 900_000, msgId: 'reminder_7' });
+const { at, replaced } = await client.publishDelayed('reminders.send', '{"user":7}', { delayMs: 900_000, msgId: 'reminder_7' }); // at: Date
 await client.cancelDelayed('reminder_7');
 await client.ensureSchedule('cleanup', { subject: 'jobs.cleanup', everyMs: 300_000 });
 

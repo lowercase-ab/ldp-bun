@@ -129,6 +129,8 @@ import {
   findHeader,
   normalizeHeaders,
   parseDeadLetterHeaders,
+  parseTimestamp,
+  toRfc3339,
   validateHeaders,
 } from './types.ts';
 import type { CollectionDef, FieldDef } from './schema.ts';
@@ -587,7 +589,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     const encoded = encodePayload(payload, normalizeHeaders(opts.headers));
     const httpHeaders = buildIngestHeaders(encoded.headers, opts.msgId, opts.reply, opts.sync);
     if (opts.at !== undefined) {
-      httpHeaders['Ldp-Deliver-At'] = String(Math.max(1, typeof opts.at === 'number' ? opts.at : opts.at.getTime()));
+      httpHeaders['Ldp-Deliver-At'] = toRfc3339(opts.at);
     } else {
       httpHeaders['Ldp-Delay'] = `${Math.max(0, Math.round(opts.delayMs ?? 0))}ms`;
     }
@@ -611,8 +613,8 @@ export class HttpClient implements Disposable, AsyncDisposable {
         );
         const text = await res.text();
         if (res.ok) {
-          const json = JSON.parse(text) as { atMs: number; replaced: boolean };
-          return { atMs: json.atMs, replaced: Boolean(json.replaced) };
+          const json = JSON.parse(text) as { at?: string; atMs?: number; replaced: boolean };
+          return { at: parseTimestamp(json.at ?? json.atMs, true), replaced: Boolean(json.replaced) };
         }
         const msg = extractJsonError(text);
         if (res.status === 401 || res.status === 403) throw new RefusedError(msg);
@@ -1578,6 +1580,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
           token?: number | string;
           write?: boolean;
           owner?: string;
+          sinceAt?: string;
           since?: number;
           leaseLeftMs?: number;
           session?: number | string;
@@ -1592,7 +1595,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
         token: BigInt(h.token ?? 0),
         write: Boolean(h.write),
         owner: String(h.owner ?? ''),
-        since: Number(h.since ?? 0),
+        since: parseTimestamp(h.sinceAt ?? h.since, true),
         leaseLeftMs: Number(h.leaseLeftMs ?? 0),
         session: BigInt(h.session ?? 0),
       })),
@@ -1852,7 +1855,8 @@ function extractJsonError(text: string): string {
 
 interface RawCollectionInfoJson {
   name: string;
-  created: number;
+  createdAt?: string;
+  created?: number;
   fields: Record<string, unknown>[];
   documents: number;
   segments: number;
@@ -1896,7 +1900,7 @@ function fieldSpecFromJson(raw: Record<string, unknown>): FieldSpec {
 function parseCollectionInfo(raw: RawCollectionInfoJson): CollectionInfo {
   const out: CollectionInfo = {
     name: raw.name,
-    created: raw.created,
+    createdAt: parseTimestamp(raw.createdAt ?? raw.created, false),
     fields: (raw.fields ?? []).map(fieldSpecFromJson),
     documents: raw.documents ?? 0,
     segments: raw.segments ?? 0,
@@ -2117,7 +2121,7 @@ class HttpCollectionHandle<Doc = Record<string, unknown>> implements Collection<
 
 class HttpPeekedMessageImpl implements PeekedQueueMessage {
   readonly seq: bigint;
-  readonly time: bigint;
+  readonly time: Date;
   readonly subject: string;
   readonly reply?: string;
   readonly msgId: string;
@@ -2168,7 +2172,7 @@ function parseHttpPeekedMessage(raw: Record<string, unknown>): PeekedQueueMessag
   const replyRaw = typeof raw.reply === 'string' && raw.reply.length > 0 ? raw.reply : undefined;
   return new HttpPeekedMessageImpl({
     seq: BigInt(Math.trunc(Number(raw.seq ?? 0))),
-    time: BigInt(Math.trunc(Number(raw.time ?? 0))),
+    time: parseTimestamp(raw.timeAt ?? raw.time, false),
     subject: String(raw.subject ?? ''),
     reply: replyRaw,
     msgId: String(raw.msgId ?? ''),
