@@ -95,6 +95,8 @@ export interface CollectionDef<
   Fields extends readonly FieldDef[] = readonly FieldDef[],
   Stored extends Record<string, unknown> = {},
 > extends CollectionSpec {
+  /** Optional default search catalog name (used automatically by `client.setup({ collections: [def] })`). */
+  readonly catalog?: string;
   readonly name: Name;
   readonly fields: Fields;
   readonly _doc: MergeStored<FieldsToObject<Fields>, Stored>;
@@ -136,7 +138,9 @@ function cloneFieldSpec(f: FieldSpec): FieldSpec {
 /**
  * Declare a typed search collection schema. Pass the returned definition to
  * `catalog.collection(def)` to get typed `.upsert()`, `.get()`, `.patch()`,
- * `.search()`, zero-arg `.ensure()`, and zero-arg `.diffSchema()`.
+ * `.search()`, zero-arg `.ensure()`, and zero-arg `.diffSchema()`, or pass
+ * it directly into `client.setup({ collections: [def] })` (with `catalog` set
+ * here, with a single catalog in `setup`, or via `{ catalog, collection: def }`).
  *
  * Chain `.stored<Extra>()` to declare additional unindexed stored fields
  * returned on documents alongside the indexed schema fields.
@@ -144,9 +148,10 @@ function cloneFieldSpec(f: FieldSpec): FieldSpec {
 export function defineCollection<
   const Name extends string,
   const Fields extends readonly FieldDef[],
->(name: Name, spec: { readonly fields: Fields }): CollectionDef<Name, Fields, {}> {
+>(name: Name, spec: { readonly catalog?: string; readonly fields: Fields }): CollectionDef<Name, Fields, {}> {
   const make = <Stored extends Record<string, unknown>>(): CollectionDef<Name, Fields, Stored> =>
     ({
+      ...(spec.catalog !== undefined ? { catalog: spec.catalog } : {}),
       name,
       fields: spec.fields,
       toSpec(): CollectionSpec {

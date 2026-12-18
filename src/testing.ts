@@ -10,6 +10,7 @@
 // stale-read lag, outbox control, token revocation, and fault injection.
 
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import pkg from '../package.json' with { type: 'json' };
 import { Client, connect } from './client.ts';
 import { HttpClient, connectHttp } from './http.ts';
@@ -186,6 +187,18 @@ export interface UseSimOptions extends StartSimOptions {
   clientAddr?: string;
   /** Override binary client port when attaching. */
   clientPort?: number;
+}
+
+/** Options for {@link isSimAvailable}. */
+export interface IsSimAvailableOptions {
+  /** Override `LDP_SIM_URL` when checking for an already-running simulator. */
+  httpUrl?: string;
+  /** Runtime to probe (`'auto'` checks either local binary or Docker; defaults to `'auto'`). */
+  runtime?: 'auto' | 'binary' | 'docker';
+  /** Override path/name of the `ldp` binary (overrides `LDP_BIN` and `PATH` lookup). */
+  bin?: string;
+  /** Override path/name of the `docker` CLI (defaults to `'docker'` on `PATH`). */
+  dockerBin?: string;
 }
 
 export interface IsolatedNamespaceOptions {
@@ -516,7 +529,11 @@ export class SimHarness implements AsyncDisposable {
       report.provision = await client.admin().provision(opts.provision);
     }
     if (opts.setup) {
-      report.setup = await client.setup(opts.setup);
+      const setupOpts =
+        opts.setup.containers === undefined && opts.provision !== undefined
+          ? { containers: opts.provision, ...opts.setup }
+          : opts.setup;
+      report.setup = await client.setup(setupOpts);
     }
     if (opts.remember !== false) {
       this.bootstrapRecipes.push({
@@ -722,9 +739,20 @@ export function parseDockerPortOutput(stdout: string): string {
 }
 
 function findLdpBin(explicit?: string): string | null {
-  if (explicit) return explicit;
-  if (process.env.LDP_BIN) return process.env.LDP_BIN;
+  const e = explicit?.trim();
+  if (e) return e;
+  const envBin = process.env.LDP_BIN?.trim();
+  if (envBin) return envBin;
   return Bun.which('ldp');
+}
+
+function commandOrFileExists(cmd: string): boolean {
+  const trimmed = cmd.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes('/') || trimmed.includes('\\')) {
+    return existsSync(trimmed);
+  }
+  return Bun.which(trimmed) !== null;
 }
 
 function resolveLdpBin(explicit?: string): string {
@@ -1061,6 +1089,26 @@ export function connectSimFromEnv(opts: ConnectSimOptions = {}): Promise<SimHarn
     provision: opts.provision,
     setup: opts.setup,
   });
+}
+
+/**
+ * Return `true` when {@link useSim} has a usable simulator available (`httpUrl` / `LDP_SIM_URL`,
+ * local `ldp` binary via `bin` / `LDP_BIN` / `PATH`, or `docker` CLI).
+ */
+export function isSimAvailable(opts: IsSimAvailableOptions = {}): boolean {
+  const existingUrl = opts.httpUrl?.trim() || process.env.LDP_SIM_URL?.trim();
+  if (existingUrl) return true;
+
+  const runtime = opts.runtime ?? 'auto';
+  const bin = findLdpBin(opts.bin);
+  const hasBinary = bin !== null && commandOrFileExists(bin);
+  if (runtime === 'binary') return hasBinary;
+
+  const dockerCmd = opts.dockerBin?.trim();
+  const hasDocker = dockerCmd ? commandOrFileExists(dockerCmd) : Bun.which('docker') !== null;
+  if (runtime === 'docker') return hasDocker;
+
+  return hasBinary || hasDocker;
 }
 
 /**

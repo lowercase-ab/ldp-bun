@@ -12,9 +12,18 @@
 
 import { parseArgs } from 'node:util';
 import { Client } from '../client.ts';
-import { envOpt, loadDevConfig } from './config.ts';
+import { UnreachableError } from '../errors.ts';
+import { useSim } from '../testing.ts';
+import { envOpt, envTruthy, loadDevConfig } from './config.ts';
 import { type MigrateCommand, runMigrate } from './migrate.ts';
-import { DEFAULT_SKILL_DIR, exportSkill, exportSkillFrom } from './skill.ts';
+import {
+  bundledSkillVersion,
+  DEFAULT_SKILL_DIR,
+  exportBundledSkill,
+  exportSkill,
+  exportSkillFrom,
+  hasBundledSkill,
+} from './skill.ts';
 import { generateTypes, watchTypes } from './types.ts';
 
 const USAGE = `usage:
@@ -56,10 +65,14 @@ const USAGE = `usage:
       --all                roll back every applied migration
       --allow-destructive  permit rollbacks marked -- @destructive
 
-  ldp-bun skill export [dir]   write the agent skill from the node (default dir ${DEFAULT_SKILL_DIR})
+  ldp-bun skill export [dir]   write the agent skill (default dir ${DEFAULT_SKILL_DIR})
       --config <path>      ldp.toml
   -s, --seeds <list>       connection string (LDP_SEEDS; with LDP_NAMESPACE and LDP_TOKEN)
       --url <url>          fetch from this data-port URL instead, without a token
+      --bundled            export the skill bundled with ldp-bun (offline; fallback when unconfigured/unreachable)
+      --sim                export from ldp simulate (LDP_SIM_URL, local binary, or Docker)
+      --sim-bin <path>     explicit ldp binary path for --sim
+      --sim-image <image>  Docker image override for --sim
 `;
 
 /** A duration flag with a unit (`500ms`, `30s`, `15m`, `2h`, `30d`, or `1h30m`), in ms; `0` is zero. */
@@ -188,6 +201,10 @@ try {
         config: { type: 'string' },
         url: { type: 'string' },
         seeds: { type: 'string', short: 's', multiple: true },
+        bundled: { type: 'boolean' },
+        sim: { type: 'boolean' },
+        'sim-bin': { type: 'string' },
+        'sim-image': { type: 'string' },
         help: { type: 'boolean', short: 'h' },
       },
     });
@@ -199,28 +216,88 @@ try {
     const dir = positionals[1] ?? DEFAULT_SKILL_DIR;
     const cfg = loadDevConfig(process.cwd(), values.config);
     const seeds = values.seeds?.flatMap((s) => s.split(',')).map((s) => s.trim()).filter(Boolean);
-    // Over the connection string when there is one to sign in with; else the
-    // data port (no token needed there).
-    const url = values.url ?? (cfg.namespace && cfg.token && (seeds?.length || cfg.seedsSet) ? undefined : cfg.url);
+    const explicitSources = [
+      !!values.bundled,
+      !!values.sim,
+      values.url !== undefined,
+      (seeds?.length ?? 0) > 0,
+    ].filter(Boolean).length;
+    if (explicitSources > 1) {
+      fail('ldp-bun skill export: pass at most one of --bundled, --sim, --url, --seeds');
+    }
+
+    const simFromEnv =
+      !values.bundled && values.url === undefined && !(seeds?.length) && (envTruthy('LDP_SIM') ?? false);
+    const useSimulator = !!values.sim || simFromEnv;
+
+    const exportFromConfigured = async (
+      mode: 'http' | 'binary',
+      allowFallback: boolean,
+    ): Promise<{ written: string[]; from: string }> => {
+      try {
+        if (mode === 'http') {
+          const targetUrl = values.url ?? cfg.url!;
+          return { written: await exportSkill(targetUrl, dir), from: targetUrl };
+        }
+        const targetSeeds = seeds?.length ? seeds : cfg.seeds;
+        await using client = await Client.connect({
+          seeds: targetSeeds,
+          pin: envOpt('LDP_PIN'),
+          namespace: cfg.namespace!,
+          token: cfg.token!,
+          name: 'ldp-bun-skill',
+        });
+        return {
+          written: await exportSkillFrom(client, dir),
+          from: targetSeeds.join(',').replace(/\?.*$/, ''),
+        };
+      } catch (e) {
+        const isReachErr =
+          e instanceof UnreachableError || (e instanceof Error && e.message.startsWith('cannot reach ldp at '));
+        if (allowFallback && isReachErr && hasBundledSkill()) {
+          console.error(
+            `note: could not reach configured ldp node (${(e as Error).message}); exporting bundled skill instead (pass --bundled to skip connecting)`,
+          );
+          return { written: await exportBundledSkill(dir), from: `bundled ldp-bun v${bundledSkillVersion()}` };
+        }
+        throw e;
+      }
+    };
+
     let written: string[];
     let from: string;
-    if (url !== undefined) {
-      written = await exportSkill(url, dir);
-      from = url;
-    } else {
-      if (!cfg.namespace || !cfg.token) {
-        fail('ldp-bun skill export: set LDP_SEEDS, LDP_NAMESPACE and LDP_TOKEN (or pass --url <data-port URL>)');
+    if (values.bundled) {
+      written = await exportBundledSkill(dir);
+      from = `bundled ldp-bun v${bundledSkillVersion()}`;
+    } else if (useSimulator) {
+      const attached = !!process.env.LDP_SIM_URL?.trim();
+      const sim = await useSim({ bin: values['sim-bin'], image: values['sim-image'] });
+      try {
+        written = await exportSkill(sim.httpUrl, dir);
+        from = attached ? sim.httpUrl : 'ldp simulate';
+      } finally {
+        await sim.close();
       }
-      await using client = await Client.connect({
-        seeds: seeds?.length ? seeds : cfg.seeds,
-        pin: envOpt('LDP_PIN'),
-        namespace: cfg.namespace,
-        token: cfg.token,
-        name: 'ldp-bun-skill',
-      });
-      written = await exportSkillFrom(client, dir);
-      from = (seeds?.length ? seeds : cfg.seeds).join(',').replace(/\?.*$/, '');
+    } else if (values.url !== undefined) {
+      ({ written, from } = await exportFromConfigured('http', false));
+    } else if (seeds?.length) {
+      if (!cfg.namespace || !cfg.token) {
+        fail('ldp-bun skill export: --seeds requires LDP_NAMESPACE and LDP_TOKEN (or configure them in ldp.toml)');
+      }
+      ({ written, from } = await exportFromConfigured('binary', false));
+    } else if (cfg.namespace && cfg.token && cfg.seedsSet) {
+      ({ written, from } = await exportFromConfigured('binary', true));
+    } else if (cfg.url !== undefined) {
+      ({ written, from } = await exportFromConfigured('http', true));
+    } else if (hasBundledSkill()) {
+      written = await exportBundledSkill(dir);
+      from = `bundled ldp-bun v${bundledSkillVersion()}`;
+    } else {
+      fail(
+        'ldp-bun skill export: pass --bundled, --sim, --url <data-port URL>, or configure LDP_SEEDS, LDP_NAMESPACE and LDP_TOKEN',
+      );
     }
+
     console.log(`wrote the ldp skill (${written.length} files) from ${from} to ${dir}`);
     console.log(`start at ${written.find((p) => p.endsWith('SKILL.md')) ?? dir}`);
     process.exit(0);

@@ -5,6 +5,7 @@ import { type Client, connect } from './client.ts';
 import { ResourceError } from './errors.ts';
 import { DEFAULT_MIGRATION_SCOPE, type LoadedMigration, type MigrateReport } from './migrate.ts';
 import { provisionContainerNames, type ProvisionOptions } from './provision.ts';
+import { type CollectionDef, isCollectionDef } from './schema.ts';
 import type {
   AppliedCollection,
   AppliedSchedule,
@@ -133,10 +134,47 @@ export interface MigrationSetup {
   lockOwner?: string;
 }
 
-export interface CollectionSetup {
-  catalog: string;
-  name: string;
-  spec: CollectionSpec;
+export type CollectionSetup =
+  | {
+      catalog: string;
+      name: string;
+      spec: CollectionSpec;
+    }
+  | {
+      /** Target search catalog (overrides any `catalog` set on `collection`). */
+      catalog: string;
+      /** Typed collection definition from `defineCollection()`. */
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      collection: CollectionDef<string, any, any>;
+    }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  | CollectionDef<string, any, any>;
+
+function resolveCollectionSetup(
+  entry: CollectionSetup,
+  declaredCatalogs: ReadonlySet<string>,
+): { catalog: string; name: string; spec: CollectionSpec } {
+  if (isCollectionDef(entry)) {
+    const catalog = entry.catalog ?? (declaredCatalogs.size === 1 ? [...declaredCatalogs][0] : undefined);
+    if (!catalog) {
+      const reason =
+        declaredCatalogs.size === 0
+          ? 'no catalog is declared in `containers` / `catalogs`'
+          : `multiple catalogs are declared (${[...declaredCatalogs].sort().join(', ')})`;
+      throw new Error(
+        `setup collection '${entry.name}' has no target catalog (${reason}); pass { catalog: '...', collection: def }, set \`catalog\` in defineCollection('${entry.name}', { catalog: '...', fields }), or declare a single catalog`,
+      );
+    }
+    return { catalog, name: entry.name, spec: entry.toSpec() };
+  }
+  if ('collection' in entry) {
+    return { catalog: entry.catalog, name: entry.collection.name, spec: entry.collection.toSpec() };
+  }
+  return {
+    catalog: entry.catalog,
+    name: entry.name,
+    spec: isCollectionDef(entry.spec) ? entry.spec.toSpec() : entry.spec,
+  };
 }
 
 export interface ScheduleSetup {
@@ -203,8 +241,10 @@ export async function runSetup(client: Client, opts: SetupOptions): Promise<Setu
   const manifest = opts.containers ? provisionContainerNames(opts.containers) : null;
   const needDbs = new Set<string>([...(manifest?.databases ?? []), ...(opts.databases ?? [])]);
   for (const m of resolvedMigrations) needDbs.add(m.database);
-  const needCatalogs = new Set<string>([...(manifest?.catalogs ?? []), ...(opts.catalogs ?? [])]);
-  for (const c of opts.collections ?? []) needCatalogs.add(c.catalog);
+  const declaredCatalogs = new Set<string>([...(manifest?.catalogs ?? []), ...(opts.catalogs ?? [])]);
+  const resolvedCollections = (opts.collections ?? []).map((c) => resolveCollectionSetup(c, declaredCatalogs));
+  const needCatalogs = new Set<string>(declaredCatalogs);
+  for (const c of resolvedCollections) needCatalogs.add(c.catalog);
   const needKvs = new Set<string>([...(manifest?.kvs ?? []), ...(opts.kvs ?? [])]);
   const needQueues = new Set<string>([...(manifest?.queues ?? []), ...(opts.queues ?? [])]);
 
@@ -276,7 +316,7 @@ export async function runSetup(client: Client, opts: SetupOptions): Promise<Setu
   }
 
   // 4. Ensure search collections inside their catalogs (read_write).
-  for (const col of opts.collections ?? []) {
+  for (const col of resolvedCollections) {
     const applied = await client.catalog(col.catalog).ensureCollection(col.name, col.spec);
     report.collections.push({ catalog: col.catalog, name: col.name, applied });
   }

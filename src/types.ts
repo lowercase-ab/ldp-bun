@@ -584,6 +584,7 @@ export interface Subscription extends AsyncIterable<Message>, Disposable {
 
 export interface KvEntry {
   version: bigint;
+  /** Unix timestamp in seconds when this entry was written. */
   time: bigint;
   headers: Headers;
   value: Uint8Array;
@@ -822,6 +823,7 @@ export function parseDeadLetterHeaders(msg: { headers: Headers } | Headers): Dea
 
 export interface Delivered {
   seq: bigint;
+  /** Unix timestamp in seconds when the message was stored. */
   time: bigint;
   deliveries: number;
   subject: string;
@@ -842,6 +844,7 @@ export interface DeliveredMessage extends Delivered {
 
 export interface PeekedMessage {
   seq: bigint;
+  /** Unix timestamp in seconds when the message was stored. */
   time: bigint;
   subject: string;
   reply?: string;
@@ -850,6 +853,7 @@ export interface PeekedMessage {
   payload: Uint8Array;
 }
 
+/** Kept message inspected read-only via `queue.peek()` or `queue.get()` (`time` is Unix seconds). */
 export interface PeekedQueueMessage extends PeekedMessage {
   text(): string;
   json<T = unknown>(): T;
