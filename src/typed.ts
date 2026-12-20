@@ -287,6 +287,8 @@ export interface StaleSqlExecutor<Db extends string = DefaultDatabase> extends S
 export interface DescribedParam {
   index: number;
   type: SqlType;
+  /** Whether the SQL accepts `NULL` for this parameter. */
+  nullable?: boolean;
 }
 
 export interface DescribedColumn {

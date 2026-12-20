@@ -296,6 +296,9 @@ export class SimHarness implements AsyncDisposable {
   readonly connectionString: string;
   readonly httpUrl: string;
   readonly simUrl: string;
+  /** The web UI on the simulator's HTTP port: open it in a browser to look at
+   * and change the data (SQL editor, key-values, queues, search). No sign-in. */
+  readonly uiUrl: string;
   readonly token: string;
   readonly defaultNamespace: string;
   readonly defaultDatabase?: string;
@@ -321,6 +324,7 @@ export class SimHarness implements AsyncDisposable {
     this.connectionString = info.connectionString;
     this.httpUrl = info.httpUrl.replace(/\/$/, '');
     this.simUrl = info.simUrl.replace(/\/$/, '');
+    this.uiUrl = `${this.httpUrl}/`;
     this.token = token;
     this.defaultNamespace = defaultNamespace;
     this.defaultDatabase = defaultDatabase;

@@ -201,6 +201,8 @@ docker run --rm -p 7422:7422 -p 7423:7423 ghcr.io/lowercase-ab/ldp:latest simula
 curl -s localhost:7422/_sim/status   # connectionString, pin (token: ldp_sim_localdevtoken unless --token)
 ```
 
+The simulator also serves the web UI on its HTTP port (`http://localhost:7422/`, `uiUrl` in the readiness JSON): SQL editor, key-values, queues, search, schedules. No sign-in; the browser acts as an admin of every namespace.
+
 The readiness JSON (and `GET /_sim/status`) has `connection_string`: the
 client address with `?pin=`, as for a cluster; connect with that.
 

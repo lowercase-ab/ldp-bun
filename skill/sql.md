@@ -245,6 +245,10 @@ migrations/
 - Every migration is a paired `<id>.up.sql` **and** `<id>.down.sql`. Keep
   non-SQL resources (KVs, queues, catalogs, collections) in declarative
   `admin().provision` / `ensureCollection` startup code rather than migrations so database restores converge.
+- Subfolders are allowed and walked recursively (`migrations/2025/…`,
+  `migrations/archive/…`): only file names count, so moving a migration
+  between folders keeps its history. A pair stays in one folder and an ID
+  appears once in the tree.
 - **Scopes:** independent layers or services sharing one database (for example
   `service` and `management`) each use their own `scope` (`--scope <name>`,
   `[migrations.<scope>]` in `ldp.toml`, `.scope(...)` in Rust, or `scope` in

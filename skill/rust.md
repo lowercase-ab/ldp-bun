@@ -693,4 +693,6 @@ sim.reset(false).await?;                            // <1ms clean slate + re-app
 let iso = sim.isolated_namespace("orders", Some(containers()), None).await?;
 ```
 
+`sim.ui_url()` is the web UI on the simulator's HTTP port (no sign-in): print it to look at and change the data by hand (SQL editor, key-values, queues, search).
+
 Inside the `ldp` workspace itself, `ldp::sim::Simulator` is also available in-process.

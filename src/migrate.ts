@@ -17,8 +17,8 @@
 //   rollbacks marked `-- @destructive` refuse by default
 //   (`allowDestructiveDown: false`) and warn before executing when enabled.
 
-import { readdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { readdir, realpath, stat } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
 import type { Client } from './client.ts';
 import { nowMs } from './env.ts';
 import { MigrationError, SqlError } from './errors.ts';
@@ -402,39 +402,88 @@ export function sqlMigration(id: string, upSql: string, downSql: string): Loaded
 }
 
 /**
- * Scan `dir` for paired `.up.sql` / `.down.sql` migrations, validating pairs,
- * forbidding duplicate leading integers, hashing exact raw file bytes with
- * SHA-256, and sorting in canonical order.
+ * Recursively collect `<id>.up.sql` / `<id>.down.sql` files under `dir`,
+ * skipping dot-names and folders already walked through a symlink loop.
  */
-export async function loadMigrationsDir(dir: string): Promise<LoadedMigration[]> {
-  const absDir = resolve(dir);
+async function collectSqlFiles(
+  root: string,
+  dir: string,
+  ups: Map<string, string>,
+  downs: Map<string, string>,
+  visited: Set<string>,
+): Promise<void> {
+  let canon: string;
   let entries;
   try {
-    entries = await readdir(absDir, { withFileTypes: true });
+    canon = await realpath(dir);
+    entries = await readdir(dir, { withFileTypes: true });
   } catch (e) {
-    throw new MigrationError('invalid', `cannot read migrations directory '${absDir}': ${String(e)}`);
+    throw new MigrationError('invalid', `cannot read migrations directory '${dir}': ${String(e)}`);
   }
-
-  const sqlUps = new Map<string, string>();
-  const sqlDowns = new Map<string, string>();
+  if (visited.has(canon)) return;
+  visited.add(canon);
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
   for (const entry of entries) {
-    if (entry.isDirectory()) continue;
     const name = entry.name;
     if (name.startsWith('.')) continue;
-
+    const path = join(dir, name);
+    const isDir = entry.isDirectory() || (entry.isSymbolicLink() && (await stat(path).catch(() => null))?.isDirectory());
+    if (isDir) {
+      await collectSqlFiles(root, path, ups, downs, visited);
+      continue;
+    }
+    let id: string;
+    let map: Map<string, string>;
     if (name.endsWith('.up.sql')) {
-      const id = name.slice(0, -'.up.sql'.length);
-      if (!id) throw new MigrationError('invalid', `empty migration id for '${name}'`);
-      sqlUps.set(id, join(absDir, name));
+      id = name.slice(0, -'.up.sql'.length);
+      map = ups;
     } else if (name.endsWith('.down.sql')) {
-      const id = name.slice(0, -'.down.sql'.length);
-      if (!id) throw new MigrationError('invalid', `empty migration id for '${name}'`);
-      sqlDowns.set(id, join(absDir, name));
+      id = name.slice(0, -'.down.sql'.length);
+      map = downs;
     } else if (name.endsWith('.sql')) {
       throw new MigrationError(
         'missing_pair',
-        `SQL migration '${name}' must come in paired '<id>.up.sql' and '<id>.down.sql' files`,
+        `SQL migration '${relative(root, path)}' must come in paired '<id>.up.sql' and '<id>.down.sql' files`,
+      );
+    } else {
+      continue;
+    }
+    if (!id) throw new MigrationError('invalid', `empty migration id for '${relative(root, path)}'`);
+    const prev = map.get(id);
+    if (prev !== undefined) {
+      throw new MigrationError(
+        'duplicate_id',
+        `duplicate migration file '${name}': '${relative(root, prev)}' and '${relative(root, path)}'`,
+        id,
+      );
+    }
+    map.set(id, path);
+  }
+}
+
+/**
+ * Scan `dir` (recursively) for paired `.up.sql` / `.down.sql` migrations,
+ * validating pairs, forbidding duplicate leading integers, hashing exact raw
+ * file bytes with SHA-256, and sorting in canonical order.
+ *
+ * Subfolders can group migrations freely (`2025/`, `old/`, ...): only file
+ * names matter, so moving a file keeps its history. Each pair must sit in one
+ * folder, an ID may appear once in the tree, and dot-names are skipped.
+ */
+export async function loadMigrationsDir(dir: string): Promise<LoadedMigration[]> {
+  const absDir = resolve(dir);
+  const sqlUps = new Map<string, string>();
+  const sqlDowns = new Map<string, string>();
+  await collectSqlFiles(absDir, absDir, sqlUps, sqlDowns, new Set());
+
+  for (const [id, upPath] of sqlUps) {
+    const downPath = sqlDowns.get(id);
+    if (downPath !== undefined && dirname(upPath) !== dirname(downPath)) {
+      throw new MigrationError(
+        'invalid',
+        `SQL migration '${id}' must keep '${relative(absDir, upPath)}' and '${relative(absDir, downPath)}' in the same folder`,
+        id,
       );
     }
   }

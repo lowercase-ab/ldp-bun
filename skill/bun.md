@@ -821,7 +821,7 @@ On the binary protocol, `Client` sends a `T_TRACE` prefix frame for sampled span
 
 ## Testing with `ldp/testing`
 
-`startSim` / `useSim` run `ldp simulate` automatically from either a local `ldp` binary (`LDP_BIN`, `{ bin }`, or `ldp` on `PATH`) **or** an ephemeral Docker container (`docker run --rm -d -p 127.0.0.1:0:7422 -p 127.0.0.1:0:7423 ghcr.io/lowercase-ab/ldp:{{version}}`) when no binary is installed (so it works out of the box on macOS, Windows, and Linux CI alike). Set `LDP_SIM_URL` to reuse a long-lived simulator across runs (`useSim` attaches without stopping it on `close()`). Guard simulator tests with `isSimAvailable()`:
+`startSim` / `useSim` run `ldp simulate` automatically from either a local `ldp` binary (`LDP_BIN`, `{ bin }`, or `ldp` on `PATH`) **or** an ephemeral Docker container (`docker run --rm -d -p 127.0.0.1:0:7422 -p 127.0.0.1:0:7423 ghcr.io/lowercase-ab/ldp:{{version}}`) when no binary is installed (so it works out of the box on macOS, Windows, and Linux CI alike). Set `LDP_SIM_URL` to reuse a long-lived simulator across runs (`useSim` attaches without stopping it on `close()`). Guard simulator tests with `isSimAvailable()`: `sim.uiUrl` is the web UI on the simulator's HTTP port (no sign-in): print it to look at and change the data by hand (SQL editor, key-values, queues, search).
 
 ```ts
 import { isSimAvailable, useSim, startSim, connectSim, connectSimFromEnv, type SimHarness } from 'ldp/testing';

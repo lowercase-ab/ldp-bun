@@ -1,6 +1,6 @@
 {
   "name": "ldp-bun",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Tier-1 Bun-native client for ldp: binary protocol over Bun.connect() with 0-hop routing, failover, and HTTP/browser support",
   "private": true,
   "license": "UNLICENSED",
