@@ -2,6 +2,7 @@
 // Bun-native TCP client and the browser/Bun HTTP client. Keep runtime-neutral
 // (no `Bun` or `Buffer` references here) so `browser.ts` imports cleanly.
 
+import type { Bound } from './bind.ts';
 import type { OtelTracer } from './otel.ts';
 import type { CollectionDef } from './schema.ts';
 import type {
@@ -1228,10 +1229,10 @@ export type TxSession =
 export interface SqlTransaction<Db extends string = DefaultDatabase> {
   readonly session: TxSession;
   readonly database: Db;
-  /** Run raw SQL inside this transaction returning the full `SqlAnswer`. */
-  sql(sql: string, params?: readonly SqlParam[]): Promise<SqlAnswer>;
+  /** Run raw SQL (text, or bind`…`) inside this transaction returning the full `SqlAnswer`. */
+  sql(sql: string | Bound, params?: readonly SqlParam[]): Promise<SqlAnswer>;
   /** Stream row batches from raw SQL inside this transaction. */
-  sqlStream(sql: string, params?: readonly SqlParam[]): SqlStream;
+  sqlStream(sql: string | Bound, params?: readonly SqlParam[]): SqlStream;
   /** Execute a verified query (`sql(...)` or `.sql` import) inside this transaction and return all typed rows. */
   query<P extends readonly unknown[], R extends Record<string, unknown>, S, RO extends boolean>(
     sql: TypedSql<Db, P, R, S, RO>,
@@ -1385,13 +1386,13 @@ export type IncludeSpec =
   | string
   | {
       field: string;
-      where?: string;
+      where?: string | Bound;
       fields?: readonly string[];
     };
 
 export interface JoinSpec {
   collection: string;
-  where?: string;
+  where?: string | Bound;
   fields?: readonly string[];
 }
 
@@ -1411,7 +1412,7 @@ export interface LinkSpec {
   /** Output key embedded on each hit (defaults to `collection`). */
   as?: string;
   /** Optional `where` filter applied to linked documents. */
-  where?: string;
+  where?: string | Bound;
   /** Fields to include from each linked document (empty or `['*']` includes all). */
   fields?: readonly string[];
 }
@@ -1428,9 +1429,9 @@ export interface FacetSpec {
 export interface SearchQuery {
   q?: string;
   queryBy?: readonly string[];
-  where?: string;
+  where?: string | Bound;
   params?: readonly SearchParam[];
-  sort?: readonly string[];
+  sort?: readonly (string | Bound)[];
   vector?: VectorQuery;
   include?: readonly IncludeSpec[];
   exclude?: readonly string[];
@@ -1492,7 +1493,7 @@ export interface SearchWireError {
 }
 
 export interface DeleteWhereOptions {
-  where?: string;
+  where?: string | Bound;
   params?: readonly SearchParam[];
   q?: string;
   queryBy?: readonly string[];

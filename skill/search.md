@@ -155,7 +155,7 @@ SQL-like predicates with 1-indexed positional `params` (`$1`, `$2`, …):
 - **Comparisons**: `=`, `!=` / `<>`, `<`, `<=`, `>`, `>=` (`<`..`>=` on `int`, `float`, `timestamptz`)
 - **Sets & ranges**: `in (...)`, `not in (...)`, `= any($1)`, `!= all($1)` / `<> all($1)`, `between a and b`
 - **Nulls**: `is null`, `is not null`
-- **Strings**: single-quoted (`'O''Brien'`), double quotes for unusual identifiers (`"my-field"`). Prefer `$1` parameters for dynamic values.
+- **Strings**: single-quoted (`'O''Brien'`), double quotes for unusual identifiers (`"my-field"`). Values from outside always go in `$1` parameters (or `bind`, see *Untrusted input* in [SKILL.md]({{base}}/SKILL.md)).
 - **Geo**: `within(location, 59.33, 18.07, '5 km')` (`m`, `km`, `mi`, or metres as a number), `within_polygon(location, lat1, lng1, lat2, lng2, lat3, lng3, ...)`
 - **Correlated scopes**: `name(inner_where)` filters either a `json[]` nested array (a single element must satisfy `inner_where`) or a joined collection (`authors(country = 'SE')`).
 

@@ -5,7 +5,9 @@
 // Runtime-neutral (no `Bun` or `Buffer` references) so both the Bun-native TCP
 // client and the HTTP / browser client share the exact same typed SQL surface.
 
+import { type Bound, resolveSql } from './bind.ts';
 import { ResourceError, SqlError } from './errors.ts';
+import { pathSegment } from './path.ts';
 import { parseOutboxStatus, parseSyncsStatus, parseWaitOutboxResult, serializeWaitOutbox, serializeWaitSync } from './resources.ts';
 import type {
   OutboxStatus,
@@ -1149,8 +1151,8 @@ export async function runTypedTransaction<Db extends string, T>(
         return txState.session;
       },
       database,
-      sql: (sql: string, params: readonly SqlParam[] = []) => runSql(sql, params),
-      sqlStream: (sql: string, params: readonly SqlParam[] = []) => runStream(sql, params),
+      sql: async (sql: string | Bound, params?: readonly SqlParam[]) => runSql(...resolveSql(sql, params)),
+      sqlStream: (sql: string | Bound, params?: readonly SqlParam[]) => runStream(...resolveSql(sql, params)),
       query: ((sql: string, params?: readonly unknown[]) =>
         runPrepared(sql, params).then(([res, prep]) =>
           decodeTypedRows(res, prep, intMode),
@@ -1241,28 +1243,28 @@ export class DatabaseHandle<Db extends string = DefaultDatabase> {
     this.intMode = intMode;
   }
 
-  /** Run raw SQL returning the full `SqlAnswer`. */
-  sql(sql: string, params: readonly SqlParam[] = [], opts?: SqlOptions): Promise<SqlAnswer> {
-    return this.runner.sql(this.database, sql, params, opts);
+  /** Run raw SQL (text, or bind`…` with its values) returning the full `SqlAnswer`. */
+  async sql(sql: string | Bound, params?: readonly SqlParam[], opts?: SqlOptions): Promise<SqlAnswer> {
+    return this.runner.sql(this.database, ...resolveSql(sql, params), opts);
   }
 
   /** Run raw read-only SQL allowing slightly stale reads across replicas. */
-  sqlStale(sql: string, params: readonly SqlParam[] = [], opts?: { minLsn?: number | bigint }): Promise<SqlAnswer> {
-    return this.runner.sql(this.database, sql, params, { stale: true, minLsn: opts?.minLsn });
+  async sqlStale(sql: string | Bound, params?: readonly SqlParam[], opts?: { minLsn?: number | bigint }): Promise<SqlAnswer> {
+    return this.runner.sql(this.database, ...resolveSql(sql, params), { stale: true, minLsn: opts?.minLsn });
   }
 
   /** Stream row batches from raw SQL (bounded per-frame memory, early cancel via `T_SQL_CANCEL`). */
-  sqlStream(sql: string, params: readonly SqlParam[] = [], opts?: SqlOptions): SqlStream {
-    return this.runner.sqlStream(this.database, sql, params, opts);
+  sqlStream(sql: string | Bound, params?: readonly SqlParam[], opts?: SqlOptions): SqlStream {
+    return this.runner.sqlStream(this.database, ...resolveSql(sql, params), opts);
   }
 
   /** Stream row batches from raw read-only SQL allowing slightly stale reads across replicas. */
   sqlStreamStale(
-    sql: string,
-    params: readonly SqlParam[] = [],
+    sql: string | Bound,
+    params?: readonly SqlParam[],
     opts?: { minLsn?: number | bigint; signal?: AbortSignal },
   ): SqlStream {
-    return this.runner.sqlStream(this.database, sql, params, { stale: true, minLsn: opts?.minLsn, signal: opts?.signal });
+    return this.runner.sqlStream(this.database, ...resolveSql(sql, params), { stale: true, minLsn: opts?.minLsn, signal: opts?.signal });
   }
 
   /** Run a serializable transaction bound to this database with OCC retries. */
@@ -1291,13 +1293,13 @@ export class DatabaseHandle<Db extends string = DefaultDatabase> {
 
   /** Inspect live outbox backlog, lane delivery metrics, and recent drops for this database. */
   async outboxStatus(): Promise<OutboxStatus> {
-    const data = (await this.adminCall('GET', `/databases/${encodeURIComponent(this.database)}/outbox`)) as Record<string, unknown>;
+    const data = (await this.adminCall('GET', `/databases/${pathSegment(this.database)}/outbox`)) as Record<string, unknown>;
     return parseOutboxStatus(data);
   }
 
   /** Inspect live `CREATE SYNC` status, tracked counts, target health, and schema compatibility diagnostics. */
   async syncStatus(): Promise<SyncsStatus> {
-    const data = (await this.adminCall('GET', `/databases/${encodeURIComponent(this.database)}/syncs`)) as Record<string, unknown>;
+    const data = (await this.adminCall('GET', `/databases/${pathSegment(this.database)}/syncs`)) as Record<string, unknown>;
     return parseSyncsStatus(data);
   }
 
@@ -1311,7 +1313,7 @@ export class DatabaseHandle<Db extends string = DefaultDatabase> {
     const timeoutMs = opts?.timeoutMs !== undefined ? opts.timeoutMs + 5_000 : undefined;
     const data = (await this.adminCall(
       'POST',
-      `/databases/${encodeURIComponent(this.database)}/outbox/wait`,
+      `/databases/${pathSegment(this.database)}/outbox/wait`,
       serializeWaitOutbox(opts),
       timeoutMs,
     )) as Record<string, unknown>;
@@ -1323,7 +1325,7 @@ export class DatabaseHandle<Db extends string = DefaultDatabase> {
     const timeoutMs = opts?.timeoutMs !== undefined ? opts.timeoutMs + 5_000 : undefined;
     const data = (await this.adminCall(
       'POST',
-      `/databases/${encodeURIComponent(this.database)}/syncs/${encodeURIComponent(sync)}/wait`,
+      `/databases/${pathSegment(this.database)}/syncs/${pathSegment(sync)}/wait`,
       serializeWaitSync(opts),
       timeoutMs,
     )) as Record<string, unknown>;

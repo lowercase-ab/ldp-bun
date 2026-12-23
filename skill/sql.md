@@ -30,8 +30,9 @@ rather than mapping or re-validating in application code.
 - **Every transaction is serializable.** Conflicts fail with `40001`
   (HTTP 409): rerun the whole transaction. A single request (one statement,
   or several without parameters) is retried by the server itself.
-- **Parameters**: `$1, $2, …` only, never string concatenation. A request
-  with parameters must hold exactly one statement (`42601`).
+- **Parameters**: `$1, $2, …` only, never string concatenation; the clients'
+  `bind` / `SqlFragment` builds dynamic SQL safely. A request with parameters
+  must hold exactly one statement (`42601`).
 - **Session time zone is always UTC**; `timestamptz` stores a UTC instant and
   output is ISO 8601 / RFC 3339 (`2026-01-15T10:30:00Z`), intervals as ISO 8601
   durations (`P1DT1H`). For DST-accurate local-zone math in SQL (such as
@@ -51,7 +52,9 @@ rather than mapping or re-validating in application code.
 - DDL is transactional. `create index concurrently` and standalone `alter table`
   rewrites/constraint validations run online in bounded chunks without blocking
   concurrent reads or writes (pass `-- @transactional: false` in a migration to
-  run them outside an explicit transaction).
+  run them outside an explicit transaction). One commit holds at most 100 MiB
+  (`54000`), which `create index` or `alter table` on a large table inside a
+  transaction can exceed.
 - Supported: CTEs and `with recursive`, window functions, grouping sets,
   `lateral`, `on conflict … do update` (no `merge`), `returning`,
   `update … from`, `delete … using`, `select … for update [nowait | skip locked]`,
@@ -66,7 +69,13 @@ rather than mapping or re-validating in application code.
   sizes, slow queries, and suggested indexes.
 - SQLSTATEs follow PostgreSQL: `23505` unique, `23503` foreign key, `23502`
   not null, `23514` check, `40001` retry, `57P03` primary changing (retry),
-  `40003` commit outcome unknown, `25006` write with a read-only token.
+  `40003` commit outcome unknown, `25006` write with a read-only token,
+  `54000` a limit exceeded, `53200` transaction too large (split it),
+  `54001` a statement nested over 1,000 levels (each `and`/`or`/operator in a
+  chain counts: use `in (…)` or `= any($1)`).
+- A primary or index key is at most 2,048 bytes encoded, all parts and the
+  primary key together (`54000`). Index long text by its hash: `create index on
+  t (md5(body))`.
 
 ## Style
 
@@ -120,6 +129,8 @@ delayed messages can be replaced in place or cancelled atomically via
 `delete delayed where id = …` (and inspected with `select * from _timers`):
 `select id from orders where id = $1 into subject 'orders.' || id || '.follow_up' delay interval '90 days' id 'follow_up:' || id`.
 
+A subject is at most 255 bytes, a message at most `--max-payload`, and a
+collection's document nests at most 127 levels.
 Each row goes as a JSON object of its columns (or a lone `json` column as
 is). The key-value or catalog must exist. Subject messages carry headers
 `ldp-op` and `ldp-lsn` and a message id, so a queue collecting the subject

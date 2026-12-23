@@ -6,6 +6,7 @@
 // and the full set of wire types and error classes.
 
 export { CatalogHandle, Client, CollectionHandle, connect, Consumer, Kv, QueueHandle } from './client.ts';
+export { bind, Bound, type OptionalBound, subject, subjectToken } from './bind.ts';
 export { assertBunRuntime, bunVersion, isBrowser, isBun, isSupportedBunVersion, MIN_BUN_VERSION } from './env.ts';
 export {
   ClosedError,

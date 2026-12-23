@@ -97,6 +97,9 @@ let answer = client.request_stored("actors.s.1.ping", "hi", Some("req_1"), Durat
 client.publish_with_reply("prices.get", "answers.mine", &Headers::new(), "pears").await?;
 ```
 
+Put ids into subjects with `format!("users.{}.>", subject_token(user_id)?)`
+(`ldp_client::subject_token`): an error unless the value is exactly one token.
+
 ## Queues
 
 ```rust
@@ -217,6 +220,11 @@ let changed: u64 = db.execute("insert into items (id, name) values ($1, $2)", &s
 let name: Option<SqlValue> = db.query_scalar("select name from items where id = $1", &sql_params![1]).await?;
 let rows = db.sql("select id, name from items where id = $1", &sql_params![1]).await?; // also sql_stale, sql_stale_min_lsn
 // Each SqlResult also offers `.first_row()` and `.scalar()`.
+
+// SQL put together at run time: text comes only from literals, values are bound (also .ident(name), .append(fragment), ::all, ::any).
+let mut sql = ldp_client::SqlFragment::new("select id from items where id > ").bind(0);
+if let Some(name) = &name_filter { sql = sql.push(" and name = ").bind(name); }
+let rows = db.sql(&sql.text(), sql.params()).await?;
 
 // Full raw answer when you need the write's LSN (SqlAnswer { status, session, lsn, results, error }; not checked):
 let a = db.sql_query("insert into items (id, name) values ($1, $2)", &sql_params![1, "shoe"]).await?;
@@ -392,7 +400,7 @@ document JSON passthrough when unprojected:
 use bytes::Bytes;
 use ldp_client::{
     CollectionSpec, FacetSpec, FieldSpec, LinkSpec, MultiSearchItem, ResourceOutcome,
-    SearchParam, SearchQuery, WaitReadyOptions, diff_collection_schema,
+    SearchFilter, SearchParam, SearchQuery, WaitReadyOptions, diff_collection_schema,
 };
 
 // Catalog `storefront` is provisioned once by an admin; collections are read_write
@@ -431,6 +439,14 @@ let q = SearchQuery::new()
     .link(LinkSpec::new("crm", "sellers", "sellerId").as_field("seller").fields(["name"]))
     .limit(20);
 let res = products.search(&q).await?;                // res.found, res.hits (hit.document: Bytes), res.facets
+
+// Filters from user input: SearchFilter binds values and takes text only from literals; never format! a filter.
+let filter = SearchFilter::all([
+    Some(SearchFilter::new("tenantId = ").bind(tenant_id)),
+    max_price.map(|p| SearchFilter::new("price < ").bind(p)),
+].into_iter().flatten()).expect("has the tenant");
+let mine = products.search(&SearchQuery::new().q(user_text).query_by(["title"]).filter_bound(filter)).await?;
+// products.delete_matching(filter); query.bound_text(fragment) for a sort key or a join/include `where`
 
 // Multi-search across catalogs, collections, or namespaces in one round trip
 let batch = client.multi_search(vec![

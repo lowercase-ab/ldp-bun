@@ -56,6 +56,9 @@ const answer = await client.request('prices.get', 'apples', { timeoutMs: 2000 })
 const durable = await client.requestStored('actors.s.1.ping', 'hi', { msgId: 'req_1', timeoutMs: 5000 });
 ```
 
+Put ids into subjects with ``subject`users.${userId}.>` `` (imported from the
+client): it throws unless the value is exactly one token.
+
 ## Queues
 
 ```ts
@@ -117,6 +120,10 @@ for (const [name, price] of results[0].rows) console.log(name, price);   // also
 const ins = await client.sql('main', 'insert into items (name) values ($1)', ['shoe']);
 await client.sql('main', 'select count(*) from items', [], { stale: true, minLsn: ins.lsn });
 
+// SQL put together at run time: each ${value} is sent as a parameter (also bind.and / bind.or / bind.ident).
+import { bind } from 'ldp';
+await client.sql('main', bind`select id from items where name = ${name}`);
+
 // Transactions across requests (serializable). On SqlError with .retry (40001), run it all again.
 const { session } = await client.sql('main', 'begin');
 try {
@@ -173,6 +180,8 @@ const res = await products.search({
   sort: ['price asc'], // also "random()", "random('seed')", or "random('seed', field)"
   facets: ['brand'], limit: 20,
 });
+// Filters from user input: `bind` in `where` and `sort`, never interpolation into a plain string (see bun.md).
+await products.search({ where: bind.and(bind`tenantId = ${tenantId}`, max !== undefined && bind`price < ${max}`) });
 await products.delete('2');
 await products.deleteWhere({ where: 'price = 0' });
 const batch = await client.multiSearch([{ catalog: 'storefront', collection: 'products', q: 'shoe', queryBy: ['title'] }]);

@@ -8,6 +8,7 @@
 import { EnvironmentError } from './errors.ts';
 import type { Options } from './types.ts';
 
+export { bind, Bound, type OptionalBound, subject, subjectToken } from './bind.ts';
 export { bunVersion, isBrowser, isBun, isSupportedBunVersion, MIN_BUN_VERSION } from './env.ts';
 export {
   ClosedError,

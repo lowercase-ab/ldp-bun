@@ -7,6 +7,7 @@
 // - In browsers, uses standard `globalThis.fetch` and standard JSON parsing
 //   with zero Bun/Node-only imports.
 
+import { resolveQuery } from './bind.ts';
 import { isBun, nowMs, sleepMs } from './env.ts';
 import {
   ClosedError,
@@ -20,6 +21,7 @@ import {
   UnreachableError,
 } from './errors.ts';
 import { type OtelTracer, type TraceHeader, runWithSpan } from './otel.ts';
+import { pathSegment } from './path.ts';
 import { HttpNamespaceAdmin } from './provision.ts';
 import {
   parseAppliedCatalog,
@@ -392,7 +394,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     const encoded = encodePayload(payload, normalizeHeaders(opts?.headers));
     const httpHeaders = buildIngestHeaders(encoded.headers, opts?.msgId, opts?.reply, opts?.sync);
     const body = typeof encoded.data === 'string' ? textEncoder.encode(encoded.data) : encoded.data;
-    const path = `/v1/namespaces/${encodeURIComponent(this.namespace)}/subjects/${encodeURIComponent(subject)}`;
+    const path = `/v1/namespaces/${pathSegment(this.namespace)}/subjects/${pathSegment(subject)}`;
     const repeatable = Boolean(opts?.msgId);
     const deadline = repeatable ? nowMs() + QUEUE_RETRY_MS : 0;
     let wait = 50;
@@ -470,7 +472,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     const httpHeaders = buildIngestHeaders(encoded.headers, undefined, undefined, opts?.sync);
     httpHeaders['Ldp-Request-Timeout'] = `${waitMs}ms`;
     const body = typeof encoded.data === 'string' ? textEncoder.encode(encoded.data) : encoded.data;
-    const path = `/v1/namespaces/${encodeURIComponent(this.namespace)}/subjects/${encodeURIComponent(subject)}`;
+    const path = `/v1/namespaces/${pathSegment(this.namespace)}/subjects/${pathSegment(subject)}`;
     const res = await this.rawFetch(
       'POST',
       path,
@@ -534,7 +536,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
   ): Promise<{ status: number; ok: boolean; text: string }> {
     const deadline = nowMs() + SCHEMA_RETRY_MS;
     let wait = 50;
-    const path = `/v1/namespaces/${encodeURIComponent(this.namespace)}${subpath}`;
+    const path = `/v1/namespaces/${pathSegment(this.namespace)}${subpath}`;
     const headers: Record<string, string> | undefined =
       body !== undefined ? { 'content-type': 'application/json' } : undefined;
     for (;;) {
@@ -594,7 +596,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
       httpHeaders['Ldp-Delay'] = `${Math.max(0, Math.round(opts.delayMs ?? 0))}ms`;
     }
     const body = typeof encoded.data === 'string' ? textEncoder.encode(encoded.data) : encoded.data;
-    const path = `/v1/namespaces/${encodeURIComponent(this.namespace)}/subjects/${encodeURIComponent(subject)}`;
+    const path = `/v1/namespaces/${pathSegment(this.namespace)}/subjects/${pathSegment(subject)}`;
     const repeatable = Boolean(opts.msgId);
     const deadline = nowMs() + QUEUE_RETRY_MS;
     let wait = 50;
@@ -632,21 +634,21 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** Take back the delayed message waiting with `msgId`: `false` if none was. */
   async cancelDelayed(msgId: string, signal?: AbortSignal): Promise<boolean> {
-    const res = await this.resourceFetch('DELETE', `/delayed/${encodeURIComponent(msgId)}`, undefined, signal);
+    const res = await this.resourceFetch('DELETE', `/delayed/${pathSegment(msgId)}`, undefined, signal);
     if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
     return Boolean((JSON.parse(res.text) as { found?: boolean }).found);
   }
 
   /** Declaratively ensure a schedule exists in this namespace (requires namespace `read_write` token). */
   async ensureSchedule(name: string, spec: ScheduleSpec, signal?: AbortSignal): Promise<AppliedSchedule> {
-    const res = await this.resourceFetch('PUT', `/schedules/${encodeURIComponent(name)}`, serializeSchedule(spec), signal);
+    const res = await this.resourceFetch('PUT', `/schedules/${pathSegment(name)}`, serializeSchedule(spec), signal);
     if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
     return parseAppliedSchedule(JSON.parse(res.text) as Record<string, unknown>);
   }
 
   /** Inspect one schedule in this namespace (`null` if it does not exist). */
   async getSchedule(name: string, signal?: AbortSignal): Promise<ScheduleInfo | null> {
-    const res = await this.resourceFetch('GET', `/schedules/${encodeURIComponent(name)}`, undefined, signal);
+    const res = await this.resourceFetch('GET', `/schedules/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return parseScheduleInfo(JSON.parse(res.text) as Record<string, unknown>);
     if (res.status === 404) return null;
     throw new ResourceError(res.status, extractJsonError(res.text));
@@ -661,7 +663,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** Delete a schedule (`true` if deleted, `false` if absent; requires `read_write`). */
   async deleteSchedule(name: string, signal?: AbortSignal): Promise<boolean> {
-    const res = await this.resourceFetch('DELETE', `/schedules/${encodeURIComponent(name)}`, undefined, signal);
+    const res = await this.resourceFetch('DELETE', `/schedules/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return true;
     if (res.status === 404) return false;
     throw new ResourceError(res.status, extractJsonError(res.text));
@@ -671,7 +673,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
   async scheduleAction(name: string, action: 'pause' | 'resume' | 'run', signal?: AbortSignal): Promise<ScheduleInfo> {
     const res = await this.resourceFetch(
       'POST',
-      `/schedules/${encodeURIComponent(name)}/${action}`,
+      `/schedules/${pathSegment(name)}/${action}`,
       undefined,
       signal,
     );
@@ -690,14 +692,14 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** Declaratively ensure a key-value exists in this namespace (requires namespace `admin` token). */
   async _ensureKv(name: string, opts?: EnsureKvOptions, signal?: AbortSignal): Promise<AppliedKv> {
-    const res = await this.resourceFetch('PUT', `/kvs/${encodeURIComponent(name)}`, serializeEnsureKv(opts), signal);
+    const res = await this.resourceFetch('PUT', `/kvs/${pathSegment(name)}`, serializeEnsureKv(opts), signal);
     if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
     return parseAppliedKv(JSON.parse(res.text) as Record<string, unknown>);
   }
 
   /** Inspect one key-value in this namespace (`null` if it does not exist). */
   async getKv(name: string, signal?: AbortSignal): Promise<KvInfo | null> {
-    const res = await this.resourceFetch('GET', `/kvs/${encodeURIComponent(name)}`, undefined, signal);
+    const res = await this.resourceFetch('GET', `/kvs/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return parseKvInfo(JSON.parse(res.text) as Record<string, unknown>);
     if (res.status === 404) return null;
     throw new ResourceError(res.status, extractJsonError(res.text));
@@ -712,7 +714,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** Delete a key-value from this namespace (`true` if deleted, `false` if absent). */
   async _deleteKv(name: string, signal?: AbortSignal): Promise<boolean> {
-    const res = await this.resourceFetch('DELETE', `/kvs/${encodeURIComponent(name)}`, undefined, signal);
+    const res = await this.resourceFetch('DELETE', `/kvs/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return true;
     if (res.status === 404) return false;
     throw new ResourceError(res.status, extractJsonError(res.text));
@@ -722,7 +724,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
   async _ensureQueue(name: string, opts: EnsureQueueOptions, signal?: AbortSignal): Promise<AppliedQueue> {
     const res = await this.resourceFetch(
       'PUT',
-      `/queues/${encodeURIComponent(name)}`,
+      `/queues/${pathSegment(name)}`,
       serializeEnsureQueue(opts),
       signal,
     );
@@ -732,7 +734,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** Inspect one queue in this namespace (`null` if it does not exist). */
   async getQueue(name: string, signal?: AbortSignal): Promise<QueueInfo | null> {
-    const res = await this.resourceFetch('GET', `/queues/${encodeURIComponent(name)}`, undefined, signal);
+    const res = await this.resourceFetch('GET', `/queues/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return parseQueueInfo(JSON.parse(res.text) as Record<string, unknown>);
     if (res.status === 404) return null;
     throw new ResourceError(res.status, extractJsonError(res.text));
@@ -747,7 +749,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** Delete a queue from this namespace (`true` if deleted, `false` if absent). */
   async _deleteQueue(name: string, signal?: AbortSignal): Promise<boolean> {
-    const res = await this.resourceFetch('DELETE', `/queues/${encodeURIComponent(name)}`, undefined, signal);
+    const res = await this.resourceFetch('DELETE', `/queues/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return true;
     if (res.status === 404) return false;
     throw new ResourceError(res.status, extractJsonError(res.text));
@@ -769,7 +771,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     if (repeatable) {
       return this.resourceFetch(method, subpath, body, signal);
     }
-    const path = `/v1/namespaces/${encodeURIComponent(this.namespace)}${subpath}`;
+    const path = `/v1/namespaces/${pathSegment(this.namespace)}${subpath}`;
     const headers: Record<string, string> | undefined =
       body !== undefined ? { 'content-type': 'application/json' } : undefined;
     const res = await this.rawFetch(method, path, headers, body, signal, false);
@@ -781,7 +783,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
   async _ensureDatabase(name: string, opts?: EnsureDatabaseOptions, signal?: AbortSignal): Promise<AppliedDatabase> {
     const res = await this.resourceFetch(
       'PUT',
-      `/databases/${encodeURIComponent(name)}`,
+      `/databases/${pathSegment(name)}`,
       serializeEnsureDatabase(opts),
       signal,
     );
@@ -791,7 +793,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** Inspect one SQL database in this namespace (`null` if it does not exist). */
   async getDatabase(name: string, signal?: AbortSignal): Promise<DatabaseInfo | null> {
-    const res = await this.resourceFetch('GET', `/databases/${encodeURIComponent(name)}`, undefined, signal);
+    const res = await this.resourceFetch('GET', `/databases/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return parseDatabaseInfo(JSON.parse(res.text) as Record<string, unknown>);
     if (res.status === 404) return null;
     throw new ResourceError(res.status, extractJsonError(res.text));
@@ -799,7 +801,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** Delete a SQL database from this namespace (`true` if deleted, `false` if absent). */
   async _deleteDatabase(name: string, signal?: AbortSignal): Promise<boolean> {
-    const res = await this.resourceFetch('DELETE', `/databases/${encodeURIComponent(name)}`, undefined, signal);
+    const res = await this.resourceFetch('DELETE', `/databases/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return true;
     if (res.status === 404) return false;
     throw new ResourceError(res.status, extractJsonError(res.text));
@@ -820,7 +822,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
   async _ensureCatalog(name: string, opts?: EnsureCatalogOptions, signal?: AbortSignal): Promise<AppliedCatalog> {
     const res = await this.resourceFetch(
       'PUT',
-      `/catalogs/${encodeURIComponent(name)}`,
+      `/catalogs/${pathSegment(name)}`,
       serializeEnsureCatalog(opts),
       signal,
     );
@@ -830,7 +832,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** Inspect one search catalog in this namespace (`null` if it does not exist). */
   async getCatalog(name: string, signal?: AbortSignal): Promise<CatalogInfo | null> {
-    const res = await this.resourceFetch('GET', `/catalogs/${encodeURIComponent(name)}`, undefined, signal);
+    const res = await this.resourceFetch('GET', `/catalogs/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return parseCatalogInfo(JSON.parse(res.text) as Record<string, unknown>);
     if (res.status === 404) return null;
     throw new ResourceError(res.status, extractJsonError(res.text));
@@ -838,7 +840,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** Delete a search catalog and all its collections and documents (`true` if deleted, `false` if absent). */
   async _deleteCatalog(name: string, signal?: AbortSignal): Promise<boolean> {
-    const res = await this.resourceFetch('DELETE', `/catalogs/${encodeURIComponent(name)}`, undefined, signal);
+    const res = await this.resourceFetch('DELETE', `/catalogs/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return true;
     if (res.status === 404) return false;
     throw new ResourceError(res.status, extractJsonError(res.text));
@@ -867,7 +869,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     timeoutMs?: number,
     signal?: AbortSignal,
   ): Promise<SqlAdminAnswer> {
-    const path = `/v1/namespaces/${encodeURIComponent(this.namespace)}${subpath}`;
+    const path = `/v1/namespaces/${pathSegment(this.namespace)}${subpath}`;
     let payload: BodyInit | undefined;
     let headers: Record<string, string> | undefined;
     if (body !== undefined && body !== null) {
@@ -1070,8 +1072,8 @@ export class HttpClient implements Disposable, AsyncDisposable {
   ): Promise<DescribedQuery> {
     const path =
       database === ''
-        ? `/v1/namespaces/${encodeURIComponent(this.namespace)}/describe`
-        : `/v1/namespaces/${encodeURIComponent(this.namespace)}/databases/${encodeURIComponent(database)}/describe`;
+        ? `/v1/namespaces/${pathSegment(this.namespace)}/describe`
+        : `/v1/namespaces/${pathSegment(this.namespace)}/databases/${pathSegment(database)}/describe`;
     const res = await this.rawFetch(
       'POST',
       path,
@@ -1154,8 +1156,8 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
     const path =
       database === ''
-        ? `/v1/namespaces/${encodeURIComponent(this.namespace)}/sql`
-        : `/v1/namespaces/${encodeURIComponent(this.namespace)}/databases/${encodeURIComponent(database)}/sql`;
+        ? `/v1/namespaces/${pathSegment(this.namespace)}/sql`
+        : `/v1/namespaces/${pathSegment(this.namespace)}/databases/${pathSegment(database)}/sql`;
     const res = await this.rawFetch(
       'POST',
       path,
@@ -1323,7 +1325,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     searches: readonly MultiSearchItem[],
     signal?: AbortSignal,
   ): Promise<({ ok: true; result: SearchResult } | { ok: false; error: SearchError })[]> {
-    const path = `/v1/namespaces/${encodeURIComponent(this.namespace)}/multi_search`;
+    const path = `/v1/namespaces/${pathSegment(this.namespace)}/multi_search`;
     const body = JSON.stringify({
       searches: searches.map((item) => {
         const q = serializeSearchQuery(item);
@@ -1346,7 +1348,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
   }
 
   private catalogPath(catalog: string): string {
-    return `/v1/namespaces/${encodeURIComponent(this.namespace)}/catalogs/${encodeURIComponent(catalog)}`;
+    return `/v1/namespaces/${pathSegment(this.namespace)}/catalogs/${pathSegment(catalog)}`;
   }
 
   /** @internal */
@@ -1360,7 +1362,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** @internal */
   async _getCollection(catalog: string, name: string, signal?: AbortSignal): Promise<CollectionInfo | null> {
-    const path = `${this.catalogPath(catalog)}/collections/${encodeURIComponent(name)}`;
+    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(name)}`;
     const res = await this.searchFetch('GET', path, undefined, undefined, true, signal);
     if (res.status === 404) return null;
     if (!res.ok) throw new SearchError(res.status, extractJsonError(res.text));
@@ -1374,7 +1376,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     spec: CollectionSpec,
     signal?: AbortSignal,
   ): Promise<AppliedCollection> {
-    const path = `${this.catalogPath(catalog)}/collections/${encodeURIComponent(name)}`;
+    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(name)}`;
     const res = await this.searchFetch(
       'PUT',
       path,
@@ -1396,7 +1398,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     spec: CollectionSpec,
     signal?: AbortSignal,
   ): Promise<SchemaDiff> {
-    const path = `${this.catalogPath(catalog)}/collections/${encodeURIComponent(name)}/schema/diff`;
+    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(name)}/schema/diff`;
     const res = await this.searchFetch(
       'POST',
       path,
@@ -1411,7 +1413,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** @internal */
   async _deleteCollection(catalog: string, name: string, signal?: AbortSignal): Promise<boolean> {
-    const path = `${this.catalogPath(catalog)}/collections/${encodeURIComponent(name)}`;
+    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(name)}`;
     const res = await this.searchFetch('DELETE', path, undefined, undefined, true, signal);
     if (res.status === 404) return false;
     if (!res.ok) throw new SearchError(res.status, extractJsonError(res.text));
@@ -1426,7 +1428,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     query: SearchQuery = {},
     signal?: AbortSignal,
   ): Promise<SearchResult<T>> {
-    const path = `${this.catalogPath(catalog)}/collections/${encodeURIComponent(collection)}/search`;
+    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(collection)}/search`;
     const res = await this.searchFetch(
       'POST',
       path,
@@ -1446,7 +1448,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     id: string,
     signal?: AbortSignal,
   ): Promise<T | null> {
-    const path = `${this.catalogPath(catalog)}/collections/${encodeURIComponent(collection)}/documents/${encodeURIComponent(id)}`;
+    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(collection)}/documents/${pathSegment(id)}`;
     const res = await this.searchFetch('GET', path, undefined, undefined, true, signal);
     if (res.status === 404) return null;
     if (!res.ok) throw new SearchError(res.status, extractJsonError(res.text));
@@ -1460,7 +1462,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     doc: Uint8Array | string | object,
     signal?: AbortSignal,
   ): Promise<T> {
-    const path = `${this.catalogPath(catalog)}/collections/${encodeURIComponent(collection)}/documents`;
+    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(collection)}/documents`;
     const body: BodyInit = doc instanceof Uint8Array ? toBodyInit(doc) : typeof doc === 'string' ? doc : JSON.stringify(doc);
     const res = await this.searchFetch('POST', path, body, 'application/json', true, signal);
     if (!res.ok) throw new SearchError(res.status, extractJsonError(res.text));
@@ -1475,7 +1477,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     patch: Uint8Array | string | object,
     signal?: AbortSignal,
   ): Promise<T> {
-    const path = `${this.catalogPath(catalog)}/collections/${encodeURIComponent(collection)}/documents/${encodeURIComponent(id)}`;
+    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(collection)}/documents/${pathSegment(id)}`;
     const body: BodyInit = patch instanceof Uint8Array ? toBodyInit(patch) : typeof patch === 'string' ? patch : JSON.stringify(patch);
     const res = await this.searchFetch('PATCH', path, body, 'application/json', false, signal);
     if (!res.ok) throw new SearchError(res.status, extractJsonError(res.text));
@@ -1484,7 +1486,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** @internal */
   async _deleteDoc(catalog: string, collection: string, id: string, signal?: AbortSignal): Promise<boolean> {
-    const path = `${this.catalogPath(catalog)}/collections/${encodeURIComponent(collection)}/documents/${encodeURIComponent(id)}`;
+    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(collection)}/documents/${pathSegment(id)}`;
     const res = await this.searchFetch('DELETE', path, undefined, undefined, true, signal);
     if (res.status === 404) return false;
     if (!res.ok) throw new SearchError(res.status, extractJsonError(res.text));
@@ -1493,8 +1495,9 @@ export class HttpClient implements Disposable, AsyncDisposable {
   }
 
   /** @internal */
-  async _deleteWhere(catalog: string, collection: string, opts: DeleteWhereOptions, signal?: AbortSignal): Promise<number> {
-    const path = `${this.catalogPath(catalog)}/collections/${encodeURIComponent(collection)}/documents`;
+  async _deleteWhere(catalog: string, collection: string, request: DeleteWhereOptions, signal?: AbortSignal): Promise<number> {
+    const opts = resolveQuery(request);
+    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(collection)}/documents`;
     const payload: Record<string, unknown> = {};
     if (opts.where !== undefined) payload.where = opts.where;
     if (opts.params !== undefined && opts.params.length > 0) payload.params = opts.params.map(serializeSearchParam);
@@ -1514,7 +1517,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     signal?: AbortSignal,
   ): Promise<ImportItemResult[]> {
     if (docs.length === 0) return [];
-    const path = `${this.catalogPath(catalog)}/collections/${encodeURIComponent(collection)}/documents/import`;
+    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(collection)}/documents/import`;
     const parts: string[] = new Array(docs.length);
     for (let i = 0; i < docs.length; i++) {
       const d = docs[i]!;
@@ -1558,7 +1561,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     const qs = prefix.length > 0 ? `?prefix=${encodeURIComponent(prefix)}` : '';
     const res = await this.rawFetch(
       'GET',
-      `/v1/namespaces/${encodeURIComponent(this.namespace)}/locks${qs}`,
+      `/v1/namespaces/${pathSegment(this.namespace)}/locks${qs}`,
       undefined,
       undefined,
       sig,
@@ -1619,7 +1622,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     const acquire = lockAcquireOp(name, opts);
     if (acquire.op !== 'acquire') throw new TypeError('unreachable');
     const waitMs = acquire.waitMs;
-    const path = `/v1/namespaces/${encodeURIComponent(this.namespace)}/locks/${encodeURIComponent(name)}`;
+    const path = `/v1/namespaces/${pathSegment(this.namespace)}/locks/${pathSegment(name)}`;
     const res = await this.rawFetch(
       'POST',
       path,
@@ -1969,7 +1972,8 @@ function serializeSearchParam(v: SearchParam): unknown {
   return v;
 }
 
-function serializeSearchQuery(q: SearchQuery): Record<string, unknown> {
+function serializeSearchQuery(query: SearchQuery): Record<string, unknown> {
+  const q = resolveQuery(query);
   const out: Record<string, unknown> = {};
   if (q.q !== undefined) out.q = q.q;
   if (q.queryBy !== undefined && q.queryBy.length > 0) out.queryBy = q.queryBy;
@@ -2197,7 +2201,7 @@ export class HttpQueueHandle {
   ) {}
 
   private basePath(): string {
-    return `/queues/${encodeURIComponent(this.name)}`;
+    return `/queues/${pathSegment(this.name)}`;
   }
 
   info(signal?: AbortSignal): Promise<QueueInfo | null> {
@@ -2236,7 +2240,7 @@ export class HttpQueueHandle {
   async get(seq: bigint | number, signal?: AbortSignal): Promise<PeekedQueueMessage | null> {
     const res = await this.client._queueResource(
       'GET',
-      `${this.basePath()}/messages/${encodeURIComponent(bigIntArg(seq))}`,
+      `${this.basePath()}/messages/${pathSegment(bigIntArg(seq))}`,
       undefined,
       signal,
       true,
@@ -2360,7 +2364,7 @@ export class HttpQueueHandle {
   ): Promise<ConsumerInfo | null> {
     const res = await this.client._queueResource(
       'PATCH',
-      `${this.basePath()}/consumers/${encodeURIComponent(consumer)}/controls`,
+      `${this.basePath()}/consumers/${pathSegment(consumer)}/controls`,
       serializeQueueControls(controls),
       signal,
       true,
@@ -2376,7 +2380,7 @@ export class HttpQueueHandle {
   async pauseConsumer(consumer: string, signal?: AbortSignal): Promise<ConsumerInfo | null> {
     const res = await this.client._queueResource(
       'POST',
-      `${this.basePath()}/consumers/${encodeURIComponent(consumer)}/pause`,
+      `${this.basePath()}/consumers/${pathSegment(consumer)}/pause`,
       undefined,
       signal,
       true,
@@ -2392,7 +2396,7 @@ export class HttpQueueHandle {
   async resumeConsumer(consumer: string, signal?: AbortSignal): Promise<ConsumerInfo | null> {
     const res = await this.client._queueResource(
       'POST',
-      `${this.basePath()}/consumers/${encodeURIComponent(consumer)}/resume`,
+      `${this.basePath()}/consumers/${pathSegment(consumer)}/resume`,
       undefined,
       signal,
       true,
@@ -2408,7 +2412,7 @@ export class HttpQueueHandle {
   async deleteConsumer(consumer: string, signal?: AbortSignal): Promise<boolean> {
     const res = await this.client._queueResource(
       'DELETE',
-      `${this.basePath()}/consumers/${encodeURIComponent(consumer)}`,
+      `${this.basePath()}/consumers/${pathSegment(consumer)}`,
       undefined,
       signal,
       true,

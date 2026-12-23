@@ -127,6 +127,11 @@ const answer = await client.request('prices.get', 'apples', { timeoutMs: 2000 })
 const durableAnswer = await client.requestStored('actors.s.1.ping', { id: 1 }, { msgId: 'req_1', timeoutMs: 5000 });
 ```
 
+```ts
+import { subject } from 'ldp';
+client.subscribe(subject`users.${userId}.>`, onEvent); // throws unless userId is exactly one token ('*', 'a.b', '' …)
+```
+
 `*` matches one token, `>` the rest (last token only). Subscriptions only see
 messages published while they exist.
 
@@ -261,6 +266,13 @@ const count = (await db.sql('select count(*) from items')).scalar<number>();
 const ins = await db.sql('insert into items (name, price) values ($1, $2) returning id', ['shoe', '49.99']);
 const res = await db.sql('select id, name, price from items where price < $1', [100]);
 const rows = res.objects<{ id: number; name: string; price: string }>(); // also res.first(), res.rowsAffected, res.results[i]!.first() / .scalar()
+
+// SQL put together at run time: `bind` sends each ${value} as a parameter, nests, and skips absent conditions.
+import { bind } from 'ldp';
+const found = await db.sql(bind`select id, name from items where ${bind.and(
+  bind`price < ${max}`,
+  name !== undefined && bind`name = ${name}`,
+)!}`); // no separate params; an undefined value throws (null is fine)
 
 // Stale read (params is optional here too; pass [] when supplying opts like minLsn):
 await db.sqlStale('select count(*) from items');
@@ -535,6 +547,18 @@ const res = await products.search<Product>({
 });
 // res.found, res.searchTimeMs, res.hits ([{ document, score?, vectorDistance?, geoDistanceMeters? }]), res.facets
 
+// Filters from user input: `bind` works in every `where` and in `sort`; never interpolate into a plain string.
+const mine = await products.search({
+  q: userText, // plain text, no operators
+  queryBy: ['title'],
+  where: bind.and(
+    bind`tenantId = ${tenantId}`,
+    brands.length > 0 && bind`brand = any(${brands})`,
+    bind.or(bind`price < ${max}`, bind`onSale = ${true}`), // stays parenthesized; throws when empty
+  ),
+  sort: [bind`prices(priceListId = ${listId}).amount asc`],
+});
+
 // Multi-search across catalogs, collections or namespaces in one round trip
 const batch = await client.multiSearch([
   { catalog: 'storefront', collection: 'products', q: 'shoe', queryBy: ['title'], limit: 5 },
@@ -771,6 +795,9 @@ await http.publish('events.viewed', { productId: 42 }, { msgId: 'view_1' }); // 
 const rows = await http.db().sqlStale('select id, title from products limit 20');
 const hits = await http.catalog('storefront').collection('products').search<Product>({ q: 'shoe', queryBy: ['title'], where: 'price < $1', params: [100] });
 ```
+
+A name or id of `.` or `..` is refused over HTTP (`fetch` would resolve it into
+another path); the binary client takes them as document ids.
 
 A browser needs the server started with `--cors-origins`, and a token in a
 browser is visible to its users: give it a `read_only` token scoped to a

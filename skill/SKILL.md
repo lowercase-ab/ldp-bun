@@ -177,6 +177,32 @@ schedules. Never catch `403` to hide missing containers.
   wire protocol version is checked on connect). Install clients from the git
   tag `v{{version}}`, the release this server runs.
 
+## Untrusted input
+
+Values from a request must stay values. Never build SQL, a search `where` or
+`sort`, or a subject by concatenating or interpolating them into plain text:
+`` `tenantId = '${id}'` `` lets `x' or tenantId = 'y` read another tenant.
+
+- **Values:** `$1` with `params`, or `bind` (`` bind`tenantId = ${id}` `` in
+  Bun and TypeScript, `SearchFilter` / `SqlFragment` in Rust), which numbers
+  the parameters itself and combines optional conditions (`bind.and`,
+  `bind.or`). SQL `query!` / `sql(...)` literals are checked at build time.
+- **Column names and sort order** cannot be parameters: map the request's
+  choice through a fixed list (`{ cheapest: 'price asc' }[req.sort]`).
+  `bind.ident` / `.ident()` only quotes; it does not decide which columns are allowed.
+- **Never pass a request's body on as a search query.** Pick `q`, facet
+  `selected` values and the page from it. `where`, `join`, `link`, `include`
+  and, in a multi-search, `namespace` decide what can be read. `q`, `params`
+  and `selected` are always plain values.
+- **Subjects:** `` subject`users.${id}.>` `` / `subject_token(id)?` takes exactly
+  one token. In `` client.subscribe(`users.${id}.>`) `` an id of `*` receives
+  every user's messages.
+- **Key-value keys and lock names** are one string, so `${a}/${b}` with a `/`
+  in `a` can name another key: check ids first.
+- **SQL without parameters may hold several statements**; with parameters it
+  holds one. Give each service the smallest role: `read_only` cannot write
+  whatever it is made to run.
+
 ## Naming conventions
 
 - Namespaces, databases, key-values, queues, consumers, collections, tables
