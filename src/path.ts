@@ -6,8 +6,8 @@ import { LdpError } from './errors.ts';
  * resource (`…/consumers/../pause` pauses the whole queue).
  */
 export function pathSegment(s: string): string {
-  if (s === '.' || s === '..') {
-    throw new LdpError(`'${s}' cannot be used as a name or id over HTTP; use the binary client (connect)`, 'invalid');
+  if (s === '.' || s === '..' || s.includes('\0')) {
+    throw new LdpError(`'${s}' cannot be used as a name or id in a path segment`, 'invalid');
   }
   return encodeURIComponent(s);
 }

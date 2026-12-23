@@ -15,6 +15,7 @@
 
 import { hostname } from 'node:os';
 import type { Client } from './client.ts';
+import { nowMs } from './env.ts';
 import { LdpError, NoRespondersError } from './errors.ts';
 import { checkQueueFor } from './queuecheck.ts';
 import type { EnsureQueueOptions, Lock, LockSession, Message } from './types.ts';
@@ -296,9 +297,9 @@ async function callActor<R>(client: Client, kind: string, id: string, req: unkno
   validateActorId(id);
   const subject = actorSubject(kind, id);
   const body = JSON.stringify(req ?? null);
-  const deadline = Date.now() + (opts?.timeoutMs ?? 10_000);
+  const deadline = nowMs() + (opts?.timeoutMs ?? 10_000);
   for (let attempt = 0; ; attempt++) {
-    const left = deadline - Date.now();
+    const left = deadline - nowMs();
     let retryReason: string;
     try {
       const msg = await client.request(subject, body, { timeoutMs: Math.max(1, left), signal: opts?.signal });
@@ -310,7 +311,7 @@ async function callActor<R>(client: Client, kind: string, id: string, req: unkno
       retryReason = `no host serves actor ${kind}/${id}`;
     }
     const wait = Math.min(50 * 2 ** Math.min(attempt, 4), 500);
-    if (Date.now() + wait >= deadline) throw new LdpError(`${retryReason} (gave up)`, 'unavailable');
+    if (nowMs() + wait >= deadline) throw new LdpError(`${retryReason} (gave up)`, 'unavailable');
     await sleep(wait);
   }
 }
@@ -591,7 +592,7 @@ class ShardRunner {
     slot.pending++;
     const next = slot.chain.then(fn).finally(() => {
       slot.pending--;
-      slot.lastUsed = Date.now();
+      slot.lastUsed = nowMs();
     });
     slot.chain = next.catch(() => {});
     return next;
@@ -607,7 +608,7 @@ class ShardRunner {
     }
     let slot = this.slots.get(id);
     if (!slot) {
-      slot = { ctx: this.makeCtx(id), held: [], chain: Promise.resolve(), pending: 0, lastUsed: Date.now() };
+      slot = { ctx: this.makeCtx(id), held: [], chain: Promise.resolve(), pending: 0, lastUsed: nowMs() };
       this.slots.set(id, slot);
     }
     const s = slot;
@@ -657,7 +658,7 @@ class ShardRunner {
   }
 
   private evictIdle(idleMs: number): void {
-    const now = Date.now();
+    const now = nowMs();
     for (const [id, slot] of this.slots) {
       if (slot.pending > 0 || now - slot.lastUsed < idleMs) continue;
       void this.enqueue(id, slot, async () => {

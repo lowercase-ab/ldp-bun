@@ -1464,7 +1464,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
   ): Promise<T> {
     const path = `${this.catalogPath(catalog)}/collections/${pathSegment(collection)}/documents`;
     const body: BodyInit = doc instanceof Uint8Array ? toBodyInit(doc) : typeof doc === 'string' ? doc : JSON.stringify(doc);
-    const res = await this.searchFetch('POST', path, body, 'application/json', true, signal);
+    const res = await this.searchFetch('POST', path, body, 'application/json', false, signal);
     if (!res.ok) throw new SearchError(res.status, extractJsonError(res.text));
     return JSON.parse(res.text) as T;
   }
@@ -1486,8 +1486,8 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** @internal */
   async _deleteDoc(catalog: string, collection: string, id: string, signal?: AbortSignal): Promise<boolean> {
-    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(collection)}/documents/${pathSegment(id)}`;
-    const res = await this.searchFetch('DELETE', path, undefined, undefined, true, signal);
+    const path = `${this.catalogPath(catalog)}/collections/${pathSegment(collection)}/documents/delete`;
+    const res = await this.searchFetch('POST', path, JSON.stringify({ id }), 'application/json', true, signal);
     if (res.status === 404) return false;
     if (!res.ok) throw new SearchError(res.status, extractJsonError(res.text));
     const data = JSON.parse(res.text) as { deleted?: boolean };
@@ -1524,7 +1524,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
       parts[i] = d instanceof Uint8Array ? textDecoder.decode(d) : typeof d === 'string' ? d : JSON.stringify(d);
     }
     const body = `[${parts.join(',')}]`;
-    const res = await this.searchFetch('POST', path, body, 'application/json', true, signal);
+    const res = await this.searchFetch('POST', path, body, 'application/json', false, signal);
     if (!res.ok) throw new SearchError(res.status, extractJsonError(res.text));
     const data = JSON.parse(res.text) as { results?: ImportItemResult[] };
     return data.results ?? [];
@@ -1655,7 +1655,8 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
     let lost = false;
     let released = false;
-    let renewedAt = nowMs();
+    let renewing = false;
+    let expiresAt = nowMs() + actualLease;
 
     const markLost = () => {
       if (lost || released) return;
@@ -1665,10 +1666,16 @@ export class HttpClient implements Disposable, AsyncDisposable {
     };
 
     const timer = setInterval(async () => {
-      if (released || lost || this.closed) {
+      if (released || lost || renewing || this.closed) {
         if (this.closed) markLost();
         return;
       }
+      if (nowMs() >= expiresAt) {
+        markLost();
+        return;
+      }
+      renewing = true;
+      const attemptAt = nowMs();
       try {
         const renewRes = await this.rawFetch(
           'POST',
@@ -1679,12 +1686,14 @@ export class HttpClient implements Disposable, AsyncDisposable {
           true,
         );
         if (renewRes.ok) {
-          renewedAt = nowMs();
-        } else if (renewRes.status === 404 || nowMs() - renewedAt >= actualLease) {
+          if (!lost && !released) expiresAt = attemptAt + actualLease;
+        } else if (renewRes.status === 404 || nowMs() >= expiresAt) {
           markLost();
         }
       } catch {
-        if (nowMs() - renewedAt >= actualLease) markLost();
+        if (nowMs() >= expiresAt) markLost();
+      } finally {
+        renewing = false;
       }
     }, Math.max(1, Math.floor(actualLease / 3)));
     (timer as { unref?: () => void }).unref?.();
@@ -1730,6 +1739,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
       name,
       token,
       get lost() {
+        if (!lost && !released && nowMs() >= expiresAt) markLost();
         return lost;
       },
       release,
@@ -2270,6 +2280,7 @@ export class HttpQueueHandle {
     const payload: Record<string, unknown> = {};
     if (opts?.beforeSeq !== undefined) payload.beforeSeq = jsonBigInt(opts.beforeSeq);
     if (opts?.subject) payload.subject = opts.subject;
+    if (opts?.all) payload.all = true;
     if (opts?.limit !== undefined) payload.limit = Math.max(0, Math.trunc(opts.limit));
     const res = await this.client._queueResource(
       'POST',

@@ -84,7 +84,7 @@ for (;;) {
 
 // Inspect, purge, requeue DLQ, read live metrics & control consumers (`QueueHandle`):
 const dlq = client.queue('dlq_mail');
-const { messages } = await dlq.peek({ limit: 50 });     // also dlq.get(seq), dlq.delete([...]), dlq.purge(...)
+const { messages } = await dlq.peek({ limit: 50 });     // also dlq.get(seq), dlq.delete([...]), dlq.purge(...) (HTTP accepts `all: true` if unfiltered)
 for (const m of messages) parseDeadLetterHeaders(m.headers);
 await dlq.requeue({ seqs: messages.map((m) => m.seq), delete: true }); // or dlq.requeueAll(...)
 await client.queue('jobs').setControls('mail_workers', { rateLimit: { max: 50, perMs: 1000 }, maxInFlight: 32 });

@@ -97,7 +97,7 @@ Catalog & collection HTTP routes under `/v1/namespaces/{ns}`:
 | `POST /collections/{c}/documents/import` (JSON array or NDJSON) | `import(docs)` | bulk upsert; answers `{"results": [{"ok", "id", "error"?}]}` |
 | `GET /collections/{c}/documents/{id}` | `get(id)` | fetch one document |
 | `PATCH /collections/{c}/documents/{id}` (JSON) | `patch(id, patch)` | shallow top-level merge (`null` removes a key) |
-| `DELETE /collections/{c}/documents/{id}` | `delete(id)` | delete one document |
+| `DELETE /collections/{c}/documents/{id}` | `delete(id)` | delete one document (or `POST /collections/{c}/documents/delete` with `{"id": "…"}` for IDs containing `/`; exact `.` and `..` IDs are forbidden) |
 | `DELETE /collections/{c}/documents` (JSON: `{"where"?, "params"?, "q"?, "queryBy"?}`) | `deleteWhere` / `delete_where` | delete every matching document (all pages; `where` or non-`*` `q` required); answers `{"numDeleted"}` |
 
 One document is at most 4 MiB by default (`--max-payload`), an HTTP import

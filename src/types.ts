@@ -976,6 +976,7 @@ export interface DeleteResult {
 export interface PurgeOptions {
   beforeSeq?: bigint | number;
   subject?: string;
+  all?: boolean;
   limit?: number;
 }
 

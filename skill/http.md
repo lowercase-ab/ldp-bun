@@ -178,7 +178,7 @@ curl -X PUT -H "Authorization: Bearer $LDP_TOKEN" -H 'Content-Type: application/
 #   GET    /queues/{name}/messages?limit=25&after=0&before=…&order=newest|oldest&subject=…
 #   GET    /queues/{name}/messages/{seq}
 #   DELETE /queues/{name}/messages/{seq}   |  POST /queues/{name}/messages/delete {"seqs":[…]}
-#   POST   /queues/{name}/purge            {"beforeSeq":…,"subject":"…","limit":1000}
+#   POST   /queues/{name}/purge            {"beforeSeq":…,"subject":"…","limit":1000}   (or "all": true)
 #   POST   /queues/{name}/requeue          {"seqs":[…] | "all":true,"subject":"…","targetQueue":"…","targetSubject":"…","keep":false,"limit":1000}
 #   PATCH|POST /queues/{name}/controls     {"paused":false,"rateLimit":{"max":50,"perMs":1000,"burst":50}|null,"maxInFlight":32}
 #   POST   /queues/{name}/pause | /resume

@@ -69,7 +69,7 @@ ldp admin queue list -n shop
 ldp admin queue peek mail_jobs -n shop --limit 25 [--order oldest] [--subject 'jobs.mail.>']
 ldp admin queue get mail_jobs 42 -n shop
 ldp admin queue delete-msg mail_jobs 42 43 -n shop
-ldp admin queue purge mail_jobs -n shop [--before-seq 100] [--subject 'jobs.mail.>'] [--limit 1000]
+ldp admin queue purge mail_jobs -n shop --before-seq 100 | --subject 'jobs.mail.>' | --all [--limit 1000]
 ldp admin queue requeue dead_letters -n shop --all [--limit 500] [--target-queue Q] [--target-subject S] [--keep]
 ldp admin queue pause mail_jobs -n shop                        # or `resume`, or `controls --rate-max 50 --rate-per-ms 1000 --max-in-flight 32`
 ldp admin queue consumer pause|resume|controls|delete mail_jobs mail_workers -n shop

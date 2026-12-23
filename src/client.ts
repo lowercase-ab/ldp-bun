@@ -10,6 +10,7 @@ import {
   ClosedError,
   IncompatibleVersionError,
   KvError,
+  LdpError,
   LockError,
   NoRespondersError,
   QueueError,
@@ -43,6 +44,7 @@ import {
   runWithSpan,
   spanToTraceHeader,
 } from './otel.ts';
+import { pathSegment } from './path.ts';
 import { DecodedDelivered, DecodedKvEntry, PING, type WireKvBatchItem, decodeUtf8, encodePub } from './proto.ts';
 import * as sw from './searchwire.ts';
 import { InFlightDisconnectError, parseAddr, TcpConn, type TcpSqlStream } from './socket.ts';
@@ -1019,11 +1021,18 @@ export class Kv {
 
   /**
    * Delete every key starting with `prefix` in batches; returns the total
-   * number of keys deleted. Pass an empty string / empty bytes (or call
-   * `clear()`) to delete all keys in this key-value store.
+   * number of keys deleted. `prefix` must not be empty; call `clear()` to
+   * delete all keys in this key-value store.
    */
   async deletePrefix(prefix: Uint8Array | string): Promise<number> {
     const prefixBytes = typeof prefix === 'string' ? Buffer.from(prefix, 'utf8') : prefix;
+    if (prefixBytes.byteLength === 0) {
+      throw new LdpError('prefix must not be empty; use clear() to delete all keys', 'invalid');
+    }
+    return this.deletePrefixInner(prefixBytes);
+  }
+
+  private async deletePrefixInner(prefixBytes: Uint8Array): Promise<number> {
     const end = kvPrefixEnd(prefixBytes);
     let cursor: Uint8Array = prefixBytes;
     let deleted = 0;
@@ -1048,7 +1057,7 @@ export class Kv {
 
   /** Delete all keys in this key-value store; returns the number of keys deleted. */
   clear(): Promise<number> {
-    return this.deletePrefix(EMPTY_BYTES);
+    return this.deletePrefixInner(EMPTY_BYTES);
   }
 }
 
@@ -1802,7 +1811,7 @@ export class Client implements AsyncDisposable {
     assertQueueSeg('queue', queue);
     const answer = await this.adminRequest(
       'PATCH',
-      `/queues/${encodeURIComponent(queue)}/controls`,
+      `/queues/${pathSegment(queue)}/controls`,
       serializeQueueControls(controls),
     );
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
@@ -1811,7 +1820,7 @@ export class Client implements AsyncDisposable {
 
   async _queuePauseAction(queue: string, action: 'pause' | 'resume'): Promise<QueueInfo> {
     assertQueueSeg('queue', queue);
-    const answer = await this.adminRequest('POST', `/queues/${encodeURIComponent(queue)}/${action}`);
+    const answer = await this.adminRequest('POST', `/queues/${pathSegment(queue)}/${action}`);
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
     return parseQueueInfo(answer.json<Record<string, unknown>>());
   }
@@ -1825,7 +1834,7 @@ export class Client implements AsyncDisposable {
     assertQueueSeg('consumer', consumer);
     const answer = await this.adminRequest(
       'PATCH',
-      `/queues/${encodeURIComponent(queue)}/consumers/${encodeURIComponent(consumer)}/controls`,
+      `/queues/${pathSegment(queue)}/consumers/${pathSegment(consumer)}/controls`,
       serializeQueueControls(controls),
     );
     if (!answer.ok) {
@@ -1845,7 +1854,7 @@ export class Client implements AsyncDisposable {
     assertQueueSeg('consumer', consumer);
     const answer = await this.adminRequest(
       'POST',
-      `/queues/${encodeURIComponent(queue)}/consumers/${encodeURIComponent(consumer)}/${action}`,
+      `/queues/${pathSegment(queue)}/consumers/${pathSegment(consumer)}/${action}`,
     );
     if (!answer.ok) {
       const msg = extractAdminError(answer);
@@ -1860,7 +1869,7 @@ export class Client implements AsyncDisposable {
     assertQueueSeg('consumer', consumer);
     const answer = await this.adminRequest(
       'DELETE',
-      `/queues/${encodeURIComponent(queue)}/consumers/${encodeURIComponent(consumer)}`,
+      `/queues/${pathSegment(queue)}/consumers/${pathSegment(consumer)}`,
     );
     if (answer.ok) return true;
     if (answer.status === 404) return false;
@@ -2437,7 +2446,7 @@ export class Client implements AsyncDisposable {
     collection: string,
     doc: Uint8Array | string | object,
   ): Promise<T> {
-    const reply = await this.sendSearchOp(catalog, sw.encodeUpsertDoc(catalog, collection, doc), false, true);
+    const reply = await this.sendSearchOp(catalog, sw.encodeUpsertDoc(catalog, collection, doc), false, false);
     if (reply.kind !== 'doc') throw new SearchError(500, `unexpected search reply: ${reply.kind}`);
     return JSON.parse(decodeUtf8(reply.raw)) as T;
   }
@@ -2508,7 +2517,7 @@ export class Client implements AsyncDisposable {
         catalog,
         sw.encodeImportDocs(catalog, collection, items, start, end, lengths),
         false,
-        true,
+        false,
       );
       if (reply.kind !== 'import_result') throw new SearchError(500, `unexpected search reply: ${reply.kind}`);
       for (let i = 0; i < reply.results.length; i++) all.push(reply.results[i]!);
@@ -2576,6 +2585,13 @@ export class Client implements AsyncDisposable {
     trace: TraceHeader | undefined,
     timeoutMs?: number,
   ): Promise<AdminAnswer> {
+    const upper = method.toUpperCase();
+    const repeatable =
+      upper === 'GET' ||
+      upper === 'HEAD' ||
+      upper === 'PUT' ||
+      upper === 'DELETE' ||
+      (upper === 'POST' && (path.endsWith('/describe') || path.endsWith('/wait')));
     let encoded: Uint8Array | string;
     if (body === undefined || body === null) {
       encoded = EMPTY_BYTES;
@@ -2600,6 +2616,9 @@ export class Client implements AsyncDisposable {
           failure = new ResourceError(answer.status, extractAdminError(answer));
         } catch (e) {
           if (this.closed) throw e;
+          if (e instanceof InFlightDisconnectError && !repeatable) {
+            throw new UnknownError('disconnected');
+          }
           if (e instanceof InFlightDisconnectError || e instanceof ClosedError) {
             failure = e;
           } else {
@@ -2607,7 +2626,9 @@ export class Client implements AsyncDisposable {
           }
         }
       }
-      if (nowMs() + wait > deadline) throw failure;
+      if (nowMs() + wait > deadline) {
+        throw failure instanceof InFlightDisconnectError ? new ClosedError(failure.message) : failure;
+      }
       await sleepMs(wait);
       wait = Math.min(wait * 2, 500);
     }
@@ -2700,14 +2721,14 @@ export class Client implements AsyncDisposable {
    * its ticks afresh.
    */
   async ensureSchedule(name: string, spec: ScheduleSpec): Promise<AppliedSchedule> {
-    const answer = await this.adminRequest('PUT', `/schedules/${encodeURIComponent(name)}`, serializeSchedule(spec));
+    const answer = await this.adminRequest('PUT', `/schedules/${pathSegment(name)}`, serializeSchedule(spec));
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
     return parseAppliedSchedule(answer.json<Record<string, unknown>>());
   }
 
   /** Inspect one schedule in this namespace (`null` if it does not exist). */
   async getSchedule(name: string): Promise<ScheduleInfo | null> {
-    const answer = await this.adminRequest('GET', `/schedules/${encodeURIComponent(name)}`);
+    const answer = await this.adminRequest('GET', `/schedules/${pathSegment(name)}`);
     if (answer.ok) return parseScheduleInfo(answer.json<Record<string, unknown>>());
     if (answer.status === 404) return null;
     throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2722,7 +2743,7 @@ export class Client implements AsyncDisposable {
 
   /** Delete a schedule (requires namespace `read_write` role): `false` if it did not exist. */
   async deleteSchedule(name: string): Promise<boolean> {
-    const answer = await this.adminRequest('DELETE', `/schedules/${encodeURIComponent(name)}`);
+    const answer = await this.adminRequest('DELETE', `/schedules/${pathSegment(name)}`);
     if (answer.ok) return true;
     if (answer.status === 404) return false;
     throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2744,7 +2765,7 @@ export class Client implements AsyncDisposable {
   }
 
   private async scheduleAction(name: string, action: 'pause' | 'resume' | 'run'): Promise<ScheduleInfo> {
-    const answer = await this.adminRequest('POST', `/schedules/${encodeURIComponent(name)}/${action}`);
+    const answer = await this.adminRequest('POST', `/schedules/${pathSegment(name)}/${action}`);
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
     return parseScheduleInfo(answer.json<Record<string, unknown>>());
   }
@@ -2757,14 +2778,14 @@ export class Client implements AsyncDisposable {
    * eligible nodes.
    */
   async _ensureKv(name: string, opts?: EnsureKvOptions): Promise<AppliedKv> {
-    const answer = await this.adminRequest('PUT', `/kvs/${encodeURIComponent(name)}`, serializeEnsureKv(opts));
+    const answer = await this.adminRequest('PUT', `/kvs/${pathSegment(name)}`, serializeEnsureKv(opts));
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
     return parseAppliedKv(answer.json<Record<string, unknown>>());
   }
 
   /** Inspect one key-value in this namespace (`null` if it does not exist). */
   async getKv(name: string): Promise<KvInfo | null> {
-    const answer = await this.adminRequest('GET', `/kvs/${encodeURIComponent(name)}`);
+    const answer = await this.adminRequest('GET', `/kvs/${pathSegment(name)}`);
     if (answer.ok) return parseKvInfo(answer.json<Record<string, unknown>>());
     if (answer.status === 404) return null;
     throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2782,7 +2803,7 @@ export class Client implements AsyncDisposable {
    * Returns `true` if deleted, or `false` if it did not exist.
    */
   async _deleteKv(name: string): Promise<boolean> {
-    const answer = await this.adminRequest('DELETE', `/kvs/${encodeURIComponent(name)}`);
+    const answer = await this.adminRequest('DELETE', `/kvs/${pathSegment(name)}`);
     if (answer.ok) return true;
     if (answer.status === 404) return false;
     throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2795,14 +2816,14 @@ export class Client implements AsyncDisposable {
    * immutable setting (`tier` or `latestPerSubject`) differs from the existing queue.
    */
   async _ensureQueue(name: string, opts: EnsureQueueOptions): Promise<AppliedQueue> {
-    const answer = await this.adminRequest('PUT', `/queues/${encodeURIComponent(name)}`, serializeEnsureQueue(opts));
+    const answer = await this.adminRequest('PUT', `/queues/${pathSegment(name)}`, serializeEnsureQueue(opts));
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
     return parseAppliedQueue(answer.json<Record<string, unknown>>());
   }
 
   /** Inspect one queue in this namespace (`null` if it does not exist). */
   async getQueue(name: string): Promise<QueueInfo | null> {
-    const answer = await this.adminRequest('GET', `/queues/${encodeURIComponent(name)}`);
+    const answer = await this.adminRequest('GET', `/queues/${pathSegment(name)}`);
     if (answer.ok) return parseQueueInfo(answer.json<Record<string, unknown>>());
     if (answer.status === 404) return null;
     throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2820,7 +2841,7 @@ export class Client implements AsyncDisposable {
    * Returns `true` if deleted, or `false` if it did not exist.
    */
   async _deleteQueue(name: string): Promise<boolean> {
-    const answer = await this.adminRequest('DELETE', `/queues/${encodeURIComponent(name)}`);
+    const answer = await this.adminRequest('DELETE', `/queues/${pathSegment(name)}`);
     if (answer.ok) return true;
     if (answer.status === 404) return false;
     throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2834,7 +2855,7 @@ export class Client implements AsyncDisposable {
   async _ensureDatabase(name: string, opts?: EnsureDatabaseOptions): Promise<AppliedDatabase> {
     const answer = await this.adminRequest(
       'PUT',
-      `/databases/${encodeURIComponent(name)}`,
+      `/databases/${pathSegment(name)}`,
       serializeEnsureDatabase(opts),
     );
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2843,7 +2864,7 @@ export class Client implements AsyncDisposable {
 
   /** Inspect one SQL database in this namespace (`null` if it does not exist). */
   async getDatabase(name: string): Promise<DatabaseInfo | null> {
-    const answer = await this.adminRequest('GET', `/databases/${encodeURIComponent(name)}`);
+    const answer = await this.adminRequest('GET', `/databases/${pathSegment(name)}`);
     if (answer.ok) return parseDatabaseInfo(answer.json<Record<string, unknown>>());
     if (answer.status === 404) return null;
     throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2861,7 +2882,7 @@ export class Client implements AsyncDisposable {
    * Returns `true` if deleted, or `false` if it did not exist.
    */
   async _deleteDatabase(name: string): Promise<boolean> {
-    const answer = await this.adminRequest('DELETE', `/databases/${encodeURIComponent(name)}`);
+    const answer = await this.adminRequest('DELETE', `/databases/${pathSegment(name)}`);
     if (answer.ok) return true;
     if (answer.status === 404) return false;
     throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2875,7 +2896,7 @@ export class Client implements AsyncDisposable {
   async _ensureCatalog(name: string, opts?: EnsureCatalogOptions): Promise<AppliedCatalog> {
     const answer = await this.adminRequest(
       'PUT',
-      `/catalogs/${encodeURIComponent(name)}`,
+      `/catalogs/${pathSegment(name)}`,
       serializeEnsureCatalog(opts),
     );
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2884,7 +2905,7 @@ export class Client implements AsyncDisposable {
 
   /** Inspect one search catalog in this namespace (`null` if it does not exist). */
   async getCatalog(name: string): Promise<CatalogInfo | null> {
-    const answer = await this.adminRequest('GET', `/catalogs/${encodeURIComponent(name)}`);
+    const answer = await this.adminRequest('GET', `/catalogs/${pathSegment(name)}`);
     if (answer.ok) return parseCatalogInfo(answer.json<Record<string, unknown>>());
     if (answer.status === 404) return null;
     throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2902,7 +2923,7 @@ export class Client implements AsyncDisposable {
    * Returns `true` if deleted, or `false` if it did not exist.
    */
   async _deleteCatalog(name: string): Promise<boolean> {
-    const answer = await this.adminRequest('DELETE', `/catalogs/${encodeURIComponent(name)}`);
+    const answer = await this.adminRequest('DELETE', `/catalogs/${pathSegment(name)}`);
     if (answer.ok) return true;
     if (answer.status === 404) return false;
     throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2962,7 +2983,8 @@ export class Client implements AsyncDisposable {
   private createLockSession(id: bigint, leaseMs: number, defaultOwner: string, onLost?: () => void): LockSession {
     let lost = false;
     let closed = false;
-    let renewedAt = nowMs();
+    let renewing = false;
+    let expiresAt = nowMs() + leaseMs;
     const lockListeners = new Set<() => void>();
 
     const markLost = () => {
@@ -2974,20 +2996,33 @@ export class Client implements AsyncDisposable {
       lockListeners.clear();
     };
 
+    const isLost = () => {
+      if (!lost && nowMs() >= expiresAt) markLost();
+      return lost;
+    };
+
     const intervalMs = Math.max(1, Math.floor(leaseMs / 3));
     const timer = setInterval(async () => {
-      if (closed || lost) return;
+      if (closed || lost || renewing) return;
+      if (nowMs() >= expiresAt) {
+        markLost();
+        return;
+      }
+      renewing = true;
+      const attemptAt = nowMs();
       try {
         await this.lockRequest({ op: 'renewSession', id }, true);
-        renewedAt = nowMs();
+        if (!lost && !closed) expiresAt = attemptAt + leaseMs;
       } catch (e) {
         if (
           (e instanceof LockError && e.code === LOCK_NOT_FOUND) ||
           this.closed ||
-          nowMs() - renewedAt >= leaseMs
+          nowMs() >= expiresAt
         ) {
           markLost();
         }
+      } finally {
+        renewing = false;
       }
     }, intervalMs);
     (timer as { unref?: () => void }).unref?.();
@@ -3004,7 +3039,7 @@ export class Client implements AsyncDisposable {
     };
 
     const acquire = async (name: string, opts: SessionLockOptions = {}): Promise<Lock | null> => {
-      if (lost || closed) throw new LockError('the lock session is not active', LOCK_NOT_FOUND);
+      if (isLost() || closed) throw new LockError('the lock session is not active', LOCK_NOT_FOUND);
       const lockOpts: LockOptions =
         opts.mode === 'read'
           ? { mode: 'read', leaseMs, waitMs: opts.waitMs, owner: opts.owner ?? defaultOwner }
@@ -3029,7 +3064,7 @@ export class Client implements AsyncDisposable {
         if (released) return;
         released = true;
         if (opts.onLost) lockListeners.delete(listener);
-        if (lost) return;
+        if (isLost()) return;
         try {
           await this.lockRequest({ op: 'release', name, token: reply.token }, true);
         } catch (e) {
@@ -3041,7 +3076,7 @@ export class Client implements AsyncDisposable {
         name,
         token: reply.token,
         get lost() {
-          return lost;
+          return isLost();
         },
         release,
         [Symbol.asyncDispose]: release,
@@ -3051,7 +3086,7 @@ export class Client implements AsyncDisposable {
     return {
       id,
       get lost() {
-        return lost;
+        return isLost();
       },
       lock: acquire,
       lockWrite: (name, waitMs = 0) => acquire(name, { mode: 'write', waitMs }),
@@ -3065,7 +3100,8 @@ export class Client implements AsyncDisposable {
   private createHeldLock(name: string, token: bigint, leaseMs: number, onLost?: () => void): Lock {
     let lost = false;
     let released = false;
-    let renewedAt = nowMs();
+    let renewing = false;
+    let expiresAt = nowMs() + leaseMs;
 
     const markLost = () => {
       if (lost || released) return;
@@ -3076,18 +3112,26 @@ export class Client implements AsyncDisposable {
 
     const intervalMs = Math.max(1, Math.floor(leaseMs / 3));
     const timer = setInterval(async () => {
-      if (released || lost) return;
+      if (released || lost || renewing) return;
+      if (nowMs() >= expiresAt) {
+        markLost();
+        return;
+      }
+      renewing = true;
+      const attemptAt = nowMs();
       try {
         await this.lockRequest({ op: 'renew', name, token }, true);
-        renewedAt = nowMs();
+        if (!lost && !released) expiresAt = attemptAt + leaseMs;
       } catch (e) {
         if (
           (e instanceof LockError && e.code === LOCK_NOT_FOUND) ||
           this.closed ||
-          nowMs() - renewedAt >= leaseMs
+          nowMs() >= expiresAt
         ) {
           markLost();
         }
+      } finally {
+        renewing = false;
       }
     }, intervalMs);
     (timer as { unref?: () => void }).unref?.();
@@ -3107,6 +3151,7 @@ export class Client implements AsyncDisposable {
       name,
       token,
       get lost() {
+        if (!lost && !released && nowMs() >= expiresAt) markLost();
         return lost;
       },
       release,

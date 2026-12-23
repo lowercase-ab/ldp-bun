@@ -761,6 +761,9 @@ export async function migrate(client: Client, database: string, opts: MigrateOpt
             [scope, key, m.id, m.checksum, durationMs],
             { session },
           );
+          if (lock.lost) {
+            throw new MigrationError('lock_lost', `migration lock '${lockName}' was lost before committing '${m.id}'`, m.id);
+          }
           await db.sql('commit', [], { session });
           newlyApplied.push({ id: m.id, checksum: m.checksum, durationMs });
         } catch (err) {
@@ -773,7 +776,13 @@ export async function migrate(client: Client, database: string, opts: MigrateOpt
         }
       } else {
         for (const stmt of splitSqlStatements(m.upSql)) {
+          if (lock.lost) {
+            throw new MigrationError('lock_lost', `migration lock '${lockName}' was lost before running '${m.id}'`, m.id);
+          }
           await db.sql(stmt);
+        }
+        if (lock.lost) {
+          throw new MigrationError('lock_lost', `migration lock '${lockName}' was lost before recording '${m.id}'`, m.id);
         }
         const durationMs = Math.max(0, Math.round(nowMs() - t0));
         await db.sql(
@@ -804,6 +813,13 @@ export async function migrateDown(
   database: string,
   opts: MigrateDownOptions,
 ): Promise<MigrateDownReport> {
+  const targetCount = (opts.all ? 1 : 0) + (opts.to !== undefined ? 1 : 0) + (opts.steps !== undefined ? 1 : 0);
+  if (targetCount > 1) {
+    throw new MigrationError('invalid', 'specify at most one of all, to, or steps');
+  }
+  if (opts.steps !== undefined && (!Number.isInteger(opts.steps) || opts.steps < 0)) {
+    throw new MigrationError('invalid', `steps must be a non-negative integer, got ${opts.steps}`);
+  }
   const scope = validateScope(opts.scope ?? DEFAULT_MIGRATION_SCOPE);
   const migrations = await resolveMigrations(opts);
   const lockName = `migrations/${database}`;
@@ -840,8 +856,8 @@ export async function migrateDown(
       }
       toRevert = appliedInOrder.slice(idx + 1).reverse();
     } else {
-      const steps = Math.max(0, Math.floor(opts.steps ?? 1));
-      toRevert = appliedInOrder.slice(Math.max(0, appliedInOrder.length - steps)).reverse();
+      const steps = opts.steps ?? 1;
+      toRevert = steps === 0 ? [] : appliedInOrder.slice(Math.max(0, appliedInOrder.length - steps)).reverse();
     }
 
     // Pre-flight destructive check BEFORE touching the database.
@@ -884,6 +900,9 @@ export async function migrateDown(
             await db.sql(m.downSql, [], { session });
           }
           await db.sql('delete from _migrations where scope = $1 and id = $2', [scope, key], { session });
+          if (lock.lost) {
+            throw new MigrationError('lock_lost', `migration lock '${lockName}' was lost before committing revert of '${m.id}'`, m.id);
+          }
           await db.sql('commit', [], { session });
         } catch (err) {
           try {
@@ -895,7 +914,13 @@ export async function migrateDown(
         }
       } else {
         for (const stmt of splitSqlStatements(m.downSql)) {
+          if (lock.lost) {
+            throw new MigrationError('lock_lost', `migration lock '${lockName}' was lost before reverting '${m.id}'`, m.id);
+          }
           await db.sql(stmt);
+        }
+        if (lock.lost) {
+          throw new MigrationError('lock_lost', `migration lock '${lockName}' was lost before deleting history for '${m.id}'`, m.id);
         }
         await db.sql('delete from _migrations where scope = $1 and id = $2', [scope, key]);
       }

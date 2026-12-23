@@ -477,11 +477,12 @@ class Ctx implements WorkflowCtx {
   }
 
   async sleep(key: string, ms: number): Promise<void> {
+    if (!Number.isFinite(ms)) throw new RangeError('duration must be finite');
     validateStepKey(key);
     const sleepKey = `$sleep:${key}`;
     this.claimKey(sleepKey);
     const now = await this.dbNowMs();
-    const wakeAt = await this.memo<number>(sleepKey, () => now + Math.max(0, ms));
+    const wakeAt = await this.memo<number>(sleepKey, () => Math.min(Number.MAX_SAFE_INTEGER, now + Math.max(0, ms)));
     if (now >= wakeAt) return;
     await this.scheduleWake(wakeAt - now, sleepTimerId(this.runId, key));
     throw new WorkflowSuspended();
@@ -495,6 +496,7 @@ class Ctx implements WorkflowCtx {
   }
 
   async waitSignalOrTimeout<T>(name: string, timeoutMs: number): Promise<T | null> {
+    if (!Number.isFinite(timeoutMs)) throw new RangeError('duration must be finite');
     validateSignalName(name);
     const outcomeKey = `$signal:${name}:outcome`;
     const outcome = this.loadStep<{ signaled: boolean }>(outcomeKey);
@@ -510,7 +512,9 @@ class Ctx implements WorkflowCtx {
       return sig.payload;
     }
     const now = await this.dbNowMs();
-    const deadline = await this.memo<number>(`$signal:${name}:deadline`, () => now + Math.max(0, timeoutMs));
+    const deadline = await this.memo<number>(`$signal:${name}:deadline`, () =>
+      Math.min(Number.MAX_SAFE_INTEGER, now + Math.max(0, timeoutMs)),
+    );
     if (now >= deadline) {
       // The signal may have committed since we looked: the outcome row decides.
       const late = await this.loadSignal<T>(name);
@@ -541,10 +545,11 @@ class Ctx implements WorkflowCtx {
   private async scheduleWake(remainingMs: number, timerId: string): Promise<void> {
     this.checkLock();
     const delaySecs = Math.max(1, Math.ceil(remainingMs / 1_000));
-    await this.db.sql(
-      `select $1 as "runId", $2 as kind into subject 'wf.v1.wake.' || kind || '.' || "runId" delay $3 id $4`,
-      [this.runId, this.kind, delaySecs, timerId],
+    const ans = await this.db.sql(
+      `select $1 as "runId", $2 as kind from _workflows.runs where id = $1 and fencing_token = $5 into subject 'wf.v1.wake.' || kind || '.' || "runId" delay $3 id $4`,
+      [this.runId, this.kind, delaySecs, timerId, this.fencingToken],
     );
+    if (ans.rowsAffected === 0) throw new WorkflowFencedError();
   }
 
   /** The recorded value of step `key`, from the rows read when the run was claimed. */

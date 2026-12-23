@@ -179,7 +179,7 @@ for (const m of messages) {
 }
 await dlq.requeue({ seqs: [messages[0]!.seq], delete: true });         // or dlq.requeueAll({ consumerFilter, limit, delete })
 await dlq.delete([1n]);
-await dlq.purge({ beforeSeq: 100n, limit: 500 });                      // bounded purge (also olderThanMs, maxCount)
+await dlq.purge({ beforeSeq: 100n, limit: 500 });                      // bounded purge (over HTTP, pass `all: true` if unfiltered)
 await client.queue('jobs').setControls('mail_workers', {
   paused: false,
   rateLimit: { max: 50, perMs: 1000, burst: 100 },
@@ -209,7 +209,7 @@ if (page.more) { /* continue from the last key + '\0' */ }
 await users.scanStale({ start: 'users/' });
 
 await users.delete('users/42', { expect: v });
-await users.deletePrefix('users/');          // delete all keys with prefix in batches (or users.clear())
+await users.deletePrefix('users/');          // non-empty prefix required; use users.clear() to delete all keys
 await users.putSync('k', 'v');               // put + fdatasync (also deleteSync)
 const { value: hits } = await users.incr('hits/home', 1, { ttlSecs: 120 }); // atomic UTF-8 i64 counter (also decr, incrSync, decrSync)
 

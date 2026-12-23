@@ -162,7 +162,7 @@ if let Some(e) = users.get("users/42").await? {                  // strong read;
 let (page, more) = users.scan("users/", "users0", 100).await?;  // [start, end) in key order; "" end = no bound; scan_stale
 users.delete("users/42").await?;
 users.delete_if("users/42", v).await?;
-users.delete_prefix("users/").await?;                            // delete prefix in batches (or users.clear().await?)
+users.delete_prefix("users/").await?;                            // non-empty prefix required; use users.clear().await? for all keys
 let cnt = users.incr("hits/home", 1).await?;                     // atomic UTF-8 i64 counter → IncrResult { value, version }
 users.decr_with("quota/u1", 5, Some(Duration::from_secs(120))).await?;                // also incr_with, incr_sync, decr, decr_sync
 
