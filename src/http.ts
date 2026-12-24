@@ -687,14 +687,14 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** Declaratively ensure a KV store exists in this namespace (requires namespace `admin` token). */
   async _ensureKv(name: string, opts?: EnsureKvStoreOptions, signal?: AbortSignal): Promise<AppliedKvStore> {
-    const res = await this.resourceFetch('PUT', `/kvs/${pathSegment(name)}`, serializeEnsureKv(opts), signal);
+    const res = await this.resourceFetch('PUT', `/kv-stores/${pathSegment(name)}`, serializeEnsureKv(opts), signal);
     if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
     return parseAppliedKv(JSON.parse(res.text) as Record<string, unknown>);
   }
 
   /** Inspect one KV store in this namespace (`null` if it does not exist). */
   async getKvStore(name: string, signal?: AbortSignal): Promise<KvStoreInfo | null> {
-    const res = await this.resourceFetch('GET', `/kvs/${pathSegment(name)}`, undefined, signal);
+    const res = await this.resourceFetch('GET', `/kv-stores/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return parseKvInfo(JSON.parse(res.text) as Record<string, unknown>);
     if (res.status === 404) return null;
     throw new ResourceError(res.status, extractJsonError(res.text));
@@ -707,7 +707,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** List all KV stores in this namespace. */
   async listKvStores(signal?: AbortSignal): Promise<KvStoreInfo[]> {
-    const res = await this.resourceFetch('GET', '/kvs', undefined, signal);
+    const res = await this.resourceFetch('GET', '/kv-stores', undefined, signal);
     if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
     return parseKvList(JSON.parse(res.text) as Record<string, unknown>);
   }
@@ -719,7 +719,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
 
   /** Delete a KV store from this namespace (`true` if deleted, `false` if absent). */
   async _deleteKv(name: string, signal?: AbortSignal): Promise<boolean> {
-    const res = await this.resourceFetch('DELETE', `/kvs/${pathSegment(name)}`, undefined, signal);
+    const res = await this.resourceFetch('DELETE', `/kv-stores/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return true;
     if (res.status === 404) return false;
     throw new ResourceError(res.status, extractJsonError(res.text));

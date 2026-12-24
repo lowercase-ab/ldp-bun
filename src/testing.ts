@@ -597,7 +597,7 @@ export class SimHarness implements AsyncDisposable {
 
   /** Cache-busting, `KV_FULL`, and stale-read lag controls for a KV store. */
   kvStore(name: string, namespace = this.defaultNamespace): SimKvStoreController {
-    const base = `/namespaces/${encodeURIComponent(namespace)}/kvs/${encodeURIComponent(name)}`;
+    const base = `/namespaces/${encodeURIComponent(namespace)}/kv-stores/${encodeURIComponent(name)}`;
     return {
       evict: async (keys, opts) =>
         (

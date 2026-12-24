@@ -2643,7 +2643,7 @@ export class Client implements AsyncDisposable {
 
   /**
    * Raw namespace resource management call (`ADMIN_REQ` / `ADMIN_RESP`) against
-   * `/kvs`, `/queues`, or `/databases` under this connection's namespace.
+   * `/kv-stores`, `/queues`, or `/databases` under this connection's namespace.
    * Retries transient 503/disconnects for up to 10 s (operations are idempotent).
    */
   adminRequest(
@@ -2881,14 +2881,14 @@ export class Client implements AsyncDisposable {
    * eligible nodes.
    */
   async _ensureKv(name: string, opts?: EnsureKvStoreOptions): Promise<AppliedKvStore> {
-    const answer = await this.adminRequest('PUT', `/kvs/${pathSegment(name)}`, serializeEnsureKv(opts));
+    const answer = await this.adminRequest('PUT', `/kv-stores/${pathSegment(name)}`, serializeEnsureKv(opts));
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
     return parseAppliedKv(answer.json<Record<string, unknown>>());
   }
 
   /** Inspect one KV store in this namespace (`null` if it does not exist). */
   async getKvStore(name: string): Promise<KvStoreInfo | null> {
-    const answer = await this.adminRequest('GET', `/kvs/${pathSegment(name)}`);
+    const answer = await this.adminRequest('GET', `/kv-stores/${pathSegment(name)}`);
     if (answer.ok) return parseKvInfo(answer.json<Record<string, unknown>>());
     if (answer.status === 404) return null;
     throw new ResourceError(answer.status, extractAdminError(answer));
@@ -2901,7 +2901,7 @@ export class Client implements AsyncDisposable {
 
   /** List all KV stores in this namespace. */
   async listKvStores(): Promise<KvStoreInfo[]> {
-    const answer = await this.adminRequest('GET', '/kvs');
+    const answer = await this.adminRequest('GET', '/kv-stores');
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
     return parseKvList(answer.json<Record<string, unknown>>());
   }
@@ -2916,7 +2916,7 @@ export class Client implements AsyncDisposable {
    * Returns `true` if deleted, or `false` if it did not exist.
    */
   async _deleteKv(name: string): Promise<boolean> {
-    const answer = await this.adminRequest('DELETE', `/kvs/${pathSegment(name)}`);
+    const answer = await this.adminRequest('DELETE', `/kv-stores/${pathSegment(name)}`);
     if (answer.ok) return true;
     if (answer.status === 404) return false;
     throw new ResourceError(answer.status, extractAdminError(answer));
