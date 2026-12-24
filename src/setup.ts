@@ -201,7 +201,9 @@ export interface SetupOptions {
   databases?: readonly string[];
   /** Search catalogs that must already exist (created by an admin). */
   catalogs?: readonly string[];
-  /** Key-value stores that must already exist (created by an admin). */
+  /** KV stores that must already exist (created by an admin). */
+  kvStores?: readonly string[];
+  /** @deprecated The older name of `kvStores`. */
   kvs?: readonly string[];
   /** Queues that must already exist (created by an admin). */
   queues?: readonly string[];
@@ -245,7 +247,7 @@ export async function runSetup(client: Client, opts: SetupOptions): Promise<Setu
   const resolvedCollections = (opts.collections ?? []).map((c) => resolveCollectionSetup(c, declaredCatalogs));
   const needCatalogs = new Set<string>(declaredCatalogs);
   for (const c of resolvedCollections) needCatalogs.add(c.catalog);
-  const needKvs = new Set<string>([...(manifest?.kvs ?? []), ...(opts.kvs ?? [])]);
+  const needKvs = new Set<string>([...(manifest?.kvStores ?? []), ...(opts.kvStores ?? []), ...(opts.kvs ?? [])]);
   const needQueues = new Set<string>([...(manifest?.queues ?? []), ...(opts.queues ?? [])]);
 
   // 2. Verify all required containers exist in parallel (read_only+ list calls)
@@ -253,7 +255,7 @@ export async function runSetup(client: Client, opts: SetupOptions): Promise<Setu
   const [existingDbs, existingCatalogs, existingKvs, existingQueues] = await Promise.all([
     needDbs.size > 0 ? client.listDatabases().then((list) => new Set(list.map((d) => d.name))) : null,
     needCatalogs.size > 0 ? client.listCatalogs().then((list) => new Set(list.map((c) => c.name))) : null,
-    needKvs.size > 0 ? client.listKvs().then((list) => new Set(list.map((k) => k.name))) : null,
+    needKvs.size > 0 ? client.listKvStores().then((list) => new Set(list.map((k) => k.name))) : null,
     needQueues.size > 0 ? client.listQueues().then((list) => new Set(list.map((q) => q.name))) : null,
   ]);
 
@@ -275,7 +277,7 @@ export async function runSetup(client: Client, opts: SetupOptions): Promise<Setu
   if (existingKvs) {
     for (const name of [...needKvs].sort()) {
       if (!existingKvs.has(name)) {
-        missing.push(`key-value '${name}' (\`ldp admin kv create ${name} -n ${ns}\`)`);
+        missing.push(`KV store '${name}' (\`ldp admin kv-store create ${name} -n ${ns}\`)`);
       }
     }
   }
@@ -304,7 +306,7 @@ export async function runSetup(client: Client, opts: SetupOptions): Promise<Setu
   // 3. Apply SQL migrations (multi-database & multi-scope).
   for (const m of resolvedMigrations) {
     const scope = m.scope ?? DEFAULT_MIGRATION_SCOPE;
-    const migReport = await client.migrate(m.database, {
+    const migReport = await client.db(m.database).migrate({
       ...(m.dir !== undefined ? { dir: m.dir } : {}),
       ...(m.migrations !== undefined ? { migrations: m.migrations } : {}),
       scope,
@@ -323,7 +325,7 @@ export async function runSetup(client: Client, opts: SetupOptions): Promise<Setu
 
   // 5. Ensure recurring schedules (read_write).
   for (const sched of opts.schedules ?? []) {
-    const applied = await client.ensureSchedule(sched.name, sched.spec);
+    const applied = await client.schedule(sched.name).ensure(sched.spec);
     report.schedules.push({ name: sched.name, applied });
   }
 

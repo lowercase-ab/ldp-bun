@@ -22,7 +22,29 @@ import { dirname, join, relative, resolve } from 'node:path';
 import type { Client } from './client.ts';
 import { nowMs } from './env.ts';
 import { MigrationError, SqlError } from './errors.ts';
-import type { SqlAnswer } from './types.ts';
+import type {
+  AppliedMigration,
+  LoadedMigration,
+  MigrateDownOptions,
+  MigrateDownReport,
+  MigrateOptions,
+  MigrateReport,
+  MigrationStatus,
+  RevertedMigration,
+  SqlAnswer,
+} from './types.ts';
+
+export type {
+  AppliedMigration,
+  LoadedMigration,
+  MigrateDownOptions,
+  MigrateDownReport,
+  MigrateOptions,
+  MigrateReport,
+  MigrationState,
+  MigrationStatus,
+  RevertedMigration,
+} from './types.ts';
 
 /** Default migration scope when `scope` is omitted. */
 export const DEFAULT_MIGRATION_SCOPE = 'default';
@@ -324,17 +346,6 @@ function splitSqlStatements(sql: string): string[] {
 
 // --- Loaded migrations & directory discovery ---------------------------------
 
-export interface LoadedMigration {
-  readonly id: string;
-  readonly checksum: string;
-  readonly upSql: string;
-  readonly downSql: string;
-  readonly upTransactional: boolean;
-  readonly downTransactional: boolean;
-  readonly downDestructive: boolean;
-  readonly downDestructiveReason?: string;
-}
-
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
 /** Validate ID uniqueness, forbid duplicate leading integers, and return a sorted copy. */
@@ -534,75 +545,6 @@ export async function loadMigrationsDir(dir: string): Promise<LoadedMigration[]>
 }
 
 // --- Runner options & reports ------------------------------------------------
-
-export interface MigrateOptions {
-  /** Directory containing paired `.up.sql` / `.down.sql` files. */
-  dir?: string;
-  /** Pre-loaded migrations (alternative to `dir`). */
-  migrations?: readonly LoadedMigration[];
-  /**
-   * Migration scope within the target database (default `'default'`).
-   * Allows multiple independent migration streams (for example `'service'` and
-   * `'management'`) to share the same database without colliding.
-   */
-  scope?: string;
-  /** How long (ms) to wait for the distributed lock `migrations/<db>` (default `30000`). */
-  lockWaitMs?: number;
-  /** Lease duration (ms) for the distributed lock, renewed in the background (default `15000`). */
-  lockLeaseMs?: number;
-  /** Diagnostic owner tag on the distributed lock (default `'ldp-migrate'`). */
-  lockOwner?: string;
-}
-
-export interface MigrateDownOptions extends MigrateOptions {
-  /** Number of latest applied migrations to revert (default `1` unless `to` or `all` is set). */
-  steps?: number;
-  /** Revert all applied migrations strictly newer than this ID (keeping `to` applied). */
-  to?: string;
-  /** Revert every applied migration. */
-  all?: boolean;
-  /**
-   * Whether destructive `down` migrations are allowed to execute (default `false`, fail-closed).
-   * Pass `allowDestructiveDown: !isProduction` when calling from dev tooling.
-   * When `false`, throws `MigrationError('destructive_down')` before executing any step.
-   * When `true`, logs a warning and runs the rollback.
-   */
-  allowDestructiveDown?: boolean;
-  /** Optional hook called whenever a destructive `down` runs under `allowDestructiveDown: true`. */
-  onWarning?: (message: string, info: { id: string; reason?: string }) => void;
-}
-
-export interface AppliedMigration {
-  id: string;
-  checksum: string;
-  durationMs: number;
-}
-
-export interface MigrateReport {
-  applied: AppliedMigration[];
-  alreadyApplied: number;
-}
-
-export interface RevertedMigration {
-  id: string;
-  destructive: boolean;
-  durationMs: number;
-}
-
-export interface MigrateDownReport {
-  reverted: RevertedMigration[];
-}
-
-export type MigrationState = 'applied' | 'pending' | 'modified' | 'missing';
-
-export interface MigrationStatus {
-  id: string;
-  checksum: string;
-  state: MigrationState;
-  destructiveDown: boolean;
-  appliedAt?: string;
-  durationMs?: number;
-}
 
 interface AppliedRow {
   id: string;

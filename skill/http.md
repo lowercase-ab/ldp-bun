@@ -16,7 +16,7 @@ head-sampling rate, defaulting to 100%).
 | --- | --- |
 | Publish to subjects, stored publish into queues, request/reply | yes: `POST /v1/namespaces/{ns}/subjects/{subject}` |
 | Queue inspection, cleanup, requeue & flow controls | yes: `/v1/namespaces/{ns}/queues/{name}/messages\|purge\|requeue\|controls\|consumers/…` (`read_only` for `GET`, `read_write` for mutations) |
-| Namespace resources (ensure/list/delete KVs, queues, databases, catalogs) | yes: `/v1/namespaces/{ns}/kvs\|queues\|databases\|catalogs` (`admin` token for PUT/DELETE) |
+| Namespace resources (ensure/list/delete KV stores, queues, databases, catalogs) | yes: `/v1/namespaces/{ns}/kv-stores\|queues\|databases\|catalogs` (`admin` token for PUT/DELETE) |
 | SQL (incl. transactions, stale reads, describe, outbox & sync status/waits) | yes: `/v1/namespaces/{ns}/databases/…` |
 | Search (catalogs, collections, schema/diff, documents, queries) | yes: `/v1/namespaces/{ns}/catalogs/{catalog}/collections/…`, `/v1/namespaces/{ns}/multi_search`, `/v1/multi_search` |
 | Locks | yes: `/v1/namespaces/{ns}/locks/…` |
@@ -117,6 +117,15 @@ curl -H "Authorization: Bearer $LDP_TOKEN" -H 'Content-Type: application/json' \
   -d '{"q":"shoe","queryBy":["title"],"where":"price < $1","params":[100],"sort":["price asc"]}' \
   http://127.0.0.1:7422/v1/namespaces/shop/catalogs/storefront/collections/products/search
 
+# Read a whole collection: take a snapshot, page by id until a page is empty, close it (see search.md)
+curl -X POST -H "Authorization: Bearer $LDP_TOKEN" \
+  http://127.0.0.1:7422/v1/namespaces/shop/catalogs/storefront/snapshots
+curl -H "Authorization: Bearer $LDP_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"snapshot":"<id>","where":"id > $1","params":["<last id>"],"sort":["id"],"limit":5000}' \
+  http://127.0.0.1:7422/v1/namespaces/shop/catalogs/storefront/collections/products/search
+curl -X DELETE -H "Authorization: Bearer $LDP_TOKEN" \
+  http://127.0.0.1:7422/v1/namespaces/shop/catalogs/storefront/snapshots/<id>
+
 # Diff collection schema without creating or mutating (read_only)
 curl -H "Authorization: Bearer $LDP_TOKEN" -H 'Content-Type: application/json' \
   -d '{"fields":[{"name":"title","type":"text","required":true}]}' \
@@ -157,7 +166,7 @@ when due (at most 30 days), answering 202 `{"ok","at","replaced"}` (`at` is UTC 
 
 Over HTTP you renew the lease yourself, well before it ends (every third of it).
 
-## Namespace resources (KVs, queues, databases, catalogs)
+## Namespace resources (KV stores, queues, databases, catalogs)
 
 `GET` requires any role in the namespace; queue message deletes/purges/requeues and
 queue/consumer controls (`pause`/`resume`/`controls`/`delete`) require
@@ -168,10 +177,10 @@ differs from the existing resource. No replica count is needed; `tolerance` (1 o
 2 node failures to survive) and `read_replicas` override the namespace default:
 
 ```bash
-# Key-values: GET /kvs, GET/PUT/DELETE /kvs/{name}
+# KV stores: GET /kv-stores, GET/PUT/DELETE /kv-stores/{name} (servers up to 0.2.5: /kvs)
 curl -X PUT -H "Authorization: Bearer $LDP_TOKEN" -H 'Content-Type: application/json' \
   -d '{"tier":"memory","ttlSecs":900,"maxBytes":268435456,"whenFull":"evict"}' \
-  http://127.0.0.1:7422/v1/namespaces/shop/kvs/sessions
+  http://127.0.0.1:7422/v1/namespaces/shop/kv-stores/sessions
 
 # Queues: GET /queues, GET/PUT/DELETE /queues/{name}
 # Operational inspection (`read_only`), cleanup, requeue, and flow controls (`read_write`):

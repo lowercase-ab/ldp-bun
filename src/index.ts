@@ -5,7 +5,17 @@
 // `Bun.FetchSession`, environment guards (`isBun`, `isBrowser`, `bunVersion`),
 // and the full set of wire types and error classes.
 
-export { CatalogHandle, Client, CollectionHandle, connect, Consumer, Kv, QueueHandle } from './client.ts';
+export {
+  CatalogHandle,
+  Client,
+  CollectionHandle,
+  connect,
+  Consumer,
+  Kv,
+  KvStore,
+  QueueHandle,
+  ScheduleHandle,
+} from './client.ts';
 export { bind, Bound, type OptionalBound, subject, subjectToken } from './bind.ts';
 export { assertBunRuntime, bunVersion, isBrowser, isBun, isSupportedBunVersion, MIN_BUN_VERSION } from './env.ts';
 export {
@@ -31,7 +41,7 @@ export {
   statusToSearchCode,
 } from './errors.ts';
 export type { ErrorKind, MigrationErrorKind } from './errors.ts';
-export { connectHttp, HttpClient, HttpQueueHandle } from './http.ts';
+export { connectHttp, HttpClient, HttpConsumerHandle, HttpQueueHandle, HttpScheduleHandle } from './http.ts';
 export {
   DEFAULT_MIGRATION_SCOPE,
   canonicalMigrationKey,
@@ -310,10 +320,12 @@ export type {
   AppliedCollection,
   AppliedDatabase,
   AppliedKv,
+  AppliedKvStore,
   AppliedQueue,
   AppliedSchedule,
   Auth,
   Catalog,
+  CatalogSnapshot,
   CatalogInfo,
   CollationSpec,
   CollationStrength,
@@ -334,6 +346,7 @@ export type {
   EnsureCatalogOptions,
   EnsureDatabaseOptions,
   EnsureKvOptions,
+  EnsureKvStoreOptions,
   EnsureQueueOptions,
   FacetCount,
   FacetResult,
@@ -358,6 +371,7 @@ export type {
   KeepAliveOptions,
   KvBatchItem,
   KvBatchWrite,
+  KvWrite,
   KvDeleteOptions,
   KvEntry,
   KvEvent,
@@ -365,6 +379,7 @@ export type {
   KvIncrOptions,
   KvIncrResult,
   KvInfo,
+  KvStoreInfo,
   KvOp,
   KvPutOptions,
   KvReply,
@@ -373,6 +388,7 @@ export type {
   KvScanResult,
   KvValue,
   KvWhenFull,
+  KvStoreWhenFull,
   LdpLogger,
   LinkSpec,
   Lock,

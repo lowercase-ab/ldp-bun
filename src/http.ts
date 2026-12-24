@@ -23,6 +23,7 @@ import {
 import { type OtelTracer, type TraceHeader, runWithSpan } from './otel.ts';
 import { pathSegment } from './path.ts';
 import { HttpNamespaceAdmin } from './provision.ts';
+import { runInSnapshot } from './snapshot.ts';
 import {
   parseAppliedCatalog,
   parseAppliedDatabase,
@@ -51,10 +52,11 @@ import {
   type AppliedCatalog,
   type AppliedCollection,
   type AppliedDatabase,
-  type AppliedKv,
+  type AppliedKvStore,
   type AppliedQueue,
   type AppliedSchedule,
   type Catalog,
+  type CatalogSnapshot,
   type CatalogInfo,
   type Collection,
   type CollectionInfo,
@@ -70,7 +72,7 @@ import {
   EMPTY_BYTES,
   type EnsureCatalogOptions,
   type EnsureDatabaseOptions,
-  type EnsureKvOptions,
+  type EnsureKvStoreOptions,
   type EnsureQueueOptions,
   type FacetResult,
   type FieldSpec,
@@ -80,7 +82,7 @@ import {
   type HttpOptions,
   type HttpReply,
   type ImportItemResult,
-  type KvInfo,
+  type KvStoreInfo,
   LOCK_NOT_FOUND,
   LOCK_UNAVAILABLE,
   type Lock,
@@ -505,7 +507,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
     return new HttpReplyImpl(respHeaders, bytes);
   }
 
-  // --- Namespace Resource Management (KVs, Queues, Databases) ---
+  // --- Namespace Resource Management (KV stores, Queues, Databases) ---
 
   private resourceFetch(
     method: string,
@@ -639,19 +641,12 @@ export class HttpClient implements Disposable, AsyncDisposable {
     return Boolean((JSON.parse(res.text) as { found?: boolean }).found);
   }
 
-  /** Declaratively ensure a schedule exists in this namespace (requires namespace `read_write` token). */
-  async ensureSchedule(name: string, spec: ScheduleSpec, signal?: AbortSignal): Promise<AppliedSchedule> {
-    const res = await this.resourceFetch('PUT', `/schedules/${pathSegment(name)}`, serializeSchedule(spec), signal);
-    if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
-    return parseAppliedSchedule(JSON.parse(res.text) as Record<string, unknown>);
-  }
-
-  /** Inspect one schedule in this namespace (`null` if it does not exist). */
-  async getSchedule(name: string, signal?: AbortSignal): Promise<ScheduleInfo | null> {
-    const res = await this.resourceFetch('GET', `/schedules/${pathSegment(name)}`, undefined, signal);
-    if (res.ok) return parseScheduleInfo(JSON.parse(res.text) as Record<string, unknown>);
-    if (res.status === 404) return null;
-    throw new ResourceError(res.status, extractJsonError(res.text));
+  /**
+   * Open a handle to schedule `name` in this namespace: create or update it,
+   * inspect it, pause and resume it, run it now, or delete it.
+   */
+  schedule(name: string): HttpScheduleHandle {
+    return new HttpScheduleHandle(this, name);
   }
 
   /** List this namespace's schedules, with their state. */
@@ -661,58 +656,68 @@ export class HttpClient implements Disposable, AsyncDisposable {
     return parseScheduleList(JSON.parse(res.text) as Record<string, unknown>);
   }
 
-  /** Delete a schedule (`true` if deleted, `false` if absent; requires `read_write`). */
-  async deleteSchedule(name: string, signal?: AbortSignal): Promise<boolean> {
-    const res = await this.resourceFetch('DELETE', `/schedules/${pathSegment(name)}`, undefined, signal);
-    if (res.ok) return true;
-    if (res.status === 404) return false;
-    throw new ResourceError(res.status, extractJsonError(res.text));
+  /** @deprecated Use `schedule(name).ensure(…)`. */
+  ensureSchedule(name: string, spec: ScheduleSpec, signal?: AbortSignal): Promise<AppliedSchedule> {
+    return this.schedule(name).ensure(spec, signal);
   }
 
-  /** Pause, resume or run a schedule now (requires `read_write`). */
-  async scheduleAction(name: string, action: 'pause' | 'resume' | 'run', signal?: AbortSignal): Promise<ScheduleInfo> {
-    const res = await this.resourceFetch(
-      'POST',
-      `/schedules/${pathSegment(name)}/${action}`,
-      undefined,
-      signal,
-    );
-    if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
-    return parseScheduleInfo(JSON.parse(res.text) as Record<string, unknown>);
+  /** @deprecated Use `schedule(name).info()`. */
+  getSchedule(name: string, signal?: AbortSignal): Promise<ScheduleInfo | null> {
+    return this.schedule(name).info(signal);
+  }
+
+  /** @deprecated Use `schedule(name).delete()`. */
+  deleteSchedule(name: string, signal?: AbortSignal): Promise<boolean> {
+    return this.schedule(name).delete(signal);
+  }
+
+  /** @deprecated Use `schedule(name).pause()`, `.resume()` or `.run()`. */
+  scheduleAction(name: string, action: 'pause' | 'resume' | 'run', signal?: AbortSignal): Promise<ScheduleInfo> {
+    return this.schedule(name)[action](signal);
   }
 
   /**
    * Return an explicit namespace-admin handle (`HttpNamespaceAdmin`) for
    * provisioning or deleting durable infrastructure containers (databases,
-   * catalogs, key-values, queues). Requires a namespace `admin` token.
+   * catalogs, KV stores, queues). Requires a namespace `admin` token.
    */
   admin(): HttpNamespaceAdmin {
     return new HttpNamespaceAdmin(this);
   }
 
-  /** Declaratively ensure a key-value exists in this namespace (requires namespace `admin` token). */
-  async _ensureKv(name: string, opts?: EnsureKvOptions, signal?: AbortSignal): Promise<AppliedKv> {
+  /** Declaratively ensure a KV store exists in this namespace (requires namespace `admin` token). */
+  async _ensureKv(name: string, opts?: EnsureKvStoreOptions, signal?: AbortSignal): Promise<AppliedKvStore> {
     const res = await this.resourceFetch('PUT', `/kvs/${pathSegment(name)}`, serializeEnsureKv(opts), signal);
     if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
     return parseAppliedKv(JSON.parse(res.text) as Record<string, unknown>);
   }
 
-  /** Inspect one key-value in this namespace (`null` if it does not exist). */
-  async getKv(name: string, signal?: AbortSignal): Promise<KvInfo | null> {
+  /** Inspect one KV store in this namespace (`null` if it does not exist). */
+  async getKvStore(name: string, signal?: AbortSignal): Promise<KvStoreInfo | null> {
     const res = await this.resourceFetch('GET', `/kvs/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return parseKvInfo(JSON.parse(res.text) as Record<string, unknown>);
     if (res.status === 404) return null;
     throw new ResourceError(res.status, extractJsonError(res.text));
   }
 
-  /** List all key-values in this namespace. */
-  async listKvs(signal?: AbortSignal): Promise<KvInfo[]> {
+  /** @deprecated The older name of `getKvStore`. */
+  getKv(name: string, signal?: AbortSignal): Promise<KvStoreInfo | null> {
+    return this.getKvStore(name, signal);
+  }
+
+  /** List all KV stores in this namespace. */
+  async listKvStores(signal?: AbortSignal): Promise<KvStoreInfo[]> {
     const res = await this.resourceFetch('GET', '/kvs', undefined, signal);
     if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
     return parseKvList(JSON.parse(res.text) as Record<string, unknown>);
   }
 
-  /** Delete a key-value from this namespace (`true` if deleted, `false` if absent). */
+  /** @deprecated The older name of `listKvStores`. */
+  listKvs(signal?: AbortSignal): Promise<KvStoreInfo[]> {
+    return this.listKvStores(signal);
+  }
+
+  /** Delete a KV store from this namespace (`true` if deleted, `false` if absent). */
   async _deleteKv(name: string, signal?: AbortSignal): Promise<boolean> {
     const res = await this.resourceFetch('DELETE', `/kvs/${pathSegment(name)}`, undefined, signal);
     if (res.ok) return true;
@@ -761,7 +766,7 @@ export class HttpClient implements Disposable, AsyncDisposable {
   }
 
   /** @internal */
-  async _queueResource(
+  async _resource(
     method: string,
     subpath: string,
     body?: string,
@@ -881,27 +886,27 @@ export class HttpClient implements Disposable, AsyncDisposable {
     return { status: res.status, ok: res.ok, text: () => text };
   }
 
-  /** Inspect live outbox backlog, lane delivery metrics, and recent drops for a SQL database. */
+  /** @deprecated Use `db(name).outboxStatus()`. */
   outboxStatus(database: string): Promise<OutboxStatus> {
     return this.db(database).outboxStatus();
   }
 
-  /** Inspect live `CREATE SYNC` status and schema compatibility diagnostics for a SQL database. */
+  /** @deprecated Use `db(name).syncsStatus()`. */
   syncStatus(database: string): Promise<SyncsStatus> {
-    return this.db(database).syncStatus();
+    return this.db(database).syncsStatus();
   }
 
-  /** Alias for `syncStatus(database)`. */
+  /** @deprecated Use `db(name).syncsStatus()`. */
   syncsStatus(database: string): Promise<SyncsStatus> {
-    return this.db(database).syncStatus();
+    return this.db(database).syncsStatus();
   }
 
-  /** Wait until a SQL database's outbox drains through `opts.lsn` (or current LSN). */
+  /** @deprecated Use `db(name).waitOutbox(…)`. */
   waitOutbox(database: string, opts?: WaitOutboxOptions): Promise<WaitOutboxResult> {
     return this.db(database).waitOutbox(opts);
   }
 
-  /** Wait until a named `CREATE SYNC` catches up through `opts.lsn` (or current LSN). */
+  /** @deprecated Use `db(name).waitSync(…)`. */
   waitSync(database: string, sync: string, opts?: WaitSyncOptions): Promise<WaitOutboxResult> {
     return this.db(database).waitSync(sync, opts);
   }
@@ -1419,6 +1424,23 @@ export class HttpClient implements Disposable, AsyncDisposable {
     if (!res.ok) throw new SearchError(res.status, extractJsonError(res.text));
     const data = JSON.parse(res.text) as { deleted?: boolean };
     return Boolean(data.deleted);
+  }
+
+  /** @internal */
+  async _createSnapshot(catalog: string): Promise<{ id: string; idleTimeoutMs: number }> {
+    const path = `${this.catalogPath(catalog)}/snapshots`;
+    const res = await this.searchFetch('POST', path, undefined, undefined, true);
+    if (!res.ok) throw new SearchError(res.status, extractJsonError(res.text));
+    const data = JSON.parse(res.text) as { snapshot: string; idleTimeoutMs: number };
+    return { id: data.snapshot, idleTimeoutMs: data.idleTimeoutMs };
+  }
+
+  /** @internal */
+  async _closeSnapshot(catalog: string, id: string): Promise<boolean> {
+    const path = `${this.catalogPath(catalog)}/snapshots/${pathSegment(id)}`;
+    const res = await this.searchFetch('DELETE', path, undefined, undefined, true);
+    if (!res.ok) throw new SearchError(res.status, extractJsonError(res.text));
+    return Boolean((JSON.parse(res.text) as { deleted?: boolean }).deleted);
   }
 
   /** @internal */
@@ -2014,6 +2036,7 @@ function serializeSearchQuery(query: SearchQuery): Record<string, unknown> {
   }
   if (q.limit !== undefined) out.limit = q.limit;
   if (q.offset !== undefined) out.offset = q.offset;
+  if (q.snapshot !== undefined) out.snapshot = q.snapshot;
   return out;
 }
 
@@ -2041,6 +2064,15 @@ class HttpCatalogHandle implements Catalog {
 
   deleteCollection(name: string): Promise<boolean> {
     return this.client._deleteCollection(this.name, name);
+  }
+
+  snapshot<T>(fn: (snap: CatalogSnapshot) => Promise<T>): Promise<T> {
+    return runInSnapshot(
+      this,
+      () => this.client._createSnapshot(this.name),
+      (id) => this.client._closeSnapshot(this.name, id),
+      fn,
+    );
   }
 
   collection<Doc = Record<string, unknown>>(name: string): Collection<Doc>;
@@ -2227,7 +2259,7 @@ export class HttpQueueHandle {
     if (opts?.newestFirst !== undefined) q.set('newestFirst', String(opts.newestFirst));
     if (opts?.includePayload !== undefined) q.set('includePayload', String(opts.includePayload));
     const qs = q.toString();
-    const res = await this.client._queueResource(
+    const res = await this.client._resource(
       'GET',
       `${this.basePath()}/messages${qs ? `?${qs}` : ''}`,
       undefined,
@@ -2248,7 +2280,7 @@ export class HttpQueueHandle {
   }
 
   async get(seq: bigint | number, signal?: AbortSignal): Promise<PeekedQueueMessage | null> {
-    const res = await this.client._queueResource(
+    const res = await this.client._resource(
       'GET',
       `${this.basePath()}/messages/${pathSegment(bigIntArg(seq))}`,
       undefined,
@@ -2267,7 +2299,7 @@ export class HttpQueueHandle {
   async deleteMany(seqs: readonly (bigint | number)[], signal?: AbortSignal): Promise<DeleteResult> {
     if (seqs.length === 0) return { deleted: 0n, freedBytes: 0n };
     const body = JSON.stringify({ seqs: seqs.map((s) => jsonBigInt(s)) });
-    const res = await this.client._queueResource('POST', `${this.basePath()}/messages/delete`, body, signal, true);
+    const res = await this.client._resource('POST', `${this.basePath()}/messages/delete`, body, signal, true);
     if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
     const data = JSON.parse(res.text) as Record<string, unknown>;
     return {
@@ -2282,7 +2314,7 @@ export class HttpQueueHandle {
     if (opts?.subject) payload.subject = opts.subject;
     if (opts?.all) payload.all = true;
     if (opts?.limit !== undefined) payload.limit = Math.max(0, Math.trunc(opts.limit));
-    const res = await this.client._queueResource(
+    const res = await this.client._resource(
       'POST',
       `${this.basePath()}/purge`,
       JSON.stringify(payload),
@@ -2322,7 +2354,7 @@ export class HttpQueueHandle {
     if (opts?.keep !== undefined) payload.keep = opts.keep;
     if (opts?.subject) payload.subject = opts.subject;
     if (opts?.limit !== undefined) payload.limit = Math.max(0, Math.trunc(opts.limit));
-    const res = await this.client._queueResource(
+    const res = await this.client._resource(
       'POST',
       `${this.basePath()}/requeue`,
       JSON.stringify(payload),
@@ -2345,7 +2377,7 @@ export class HttpQueueHandle {
   }
 
   async setControls(controls: QueueControls, signal?: AbortSignal): Promise<QueueInfo> {
-    const res = await this.client._queueResource(
+    const res = await this.client._resource(
       'PATCH',
       `${this.basePath()}/controls`,
       serializeQueueControls(controls),
@@ -2357,80 +2389,153 @@ export class HttpQueueHandle {
   }
 
   async pause(signal?: AbortSignal): Promise<QueueInfo> {
-    const res = await this.client._queueResource('POST', `${this.basePath()}/pause`, undefined, signal, true);
+    const res = await this.client._resource('POST', `${this.basePath()}/pause`, undefined, signal, true);
     if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
     return parseQueueInfo(JSON.parse(res.text) as Record<string, unknown>);
   }
 
   async resume(signal?: AbortSignal): Promise<QueueInfo> {
-    const res = await this.client._queueResource('POST', `${this.basePath()}/resume`, undefined, signal, true);
+    const res = await this.client._resource('POST', `${this.basePath()}/resume`, undefined, signal, true);
     if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
     return parseQueueInfo(JSON.parse(res.text) as Record<string, unknown>);
   }
 
-  async setConsumerControls(
-    consumer: string,
-    controls: QueueControls,
-    signal?: AbortSignal,
-  ): Promise<ConsumerInfo | null> {
-    const res = await this.client._queueResource(
-      'PATCH',
-      `${this.basePath()}/consumers/${pathSegment(consumer)}/controls`,
-      serializeQueueControls(controls),
-      signal,
-      true,
-    );
-    if (!res.ok) {
-      const msg = extractJsonError(res.text);
-      if (res.status === 404 && msg.includes('has no consumer')) return null;
-      throw new ResourceError(res.status, msg);
-    }
-    return parseConsumerControlsReply(JSON.parse(res.text) as Record<string, unknown>);
+  /** Open a handle to the live controls of consumer `name` (fetching messages needs a TCP `Client`). */
+  consumer(name: string): HttpConsumerHandle {
+    return new HttpConsumerHandle(this.client, this.name, name);
   }
 
-  async pauseConsumer(consumer: string, signal?: AbortSignal): Promise<ConsumerInfo | null> {
-    const res = await this.client._queueResource(
-      'POST',
-      `${this.basePath()}/consumers/${pathSegment(consumer)}/pause`,
-      undefined,
-      signal,
-      true,
-    );
-    if (!res.ok) {
-      const msg = extractJsonError(res.text);
-      if (res.status === 404 && msg.includes('has no consumer')) return null;
-      throw new ResourceError(res.status, msg);
-    }
-    return parseConsumerControlsReply(JSON.parse(res.text) as Record<string, unknown>);
+  /** @deprecated Use `consumer(name).setControls(…)`. */
+  setConsumerControls(consumer: string, controls: QueueControls, signal?: AbortSignal): Promise<ConsumerInfo | null> {
+    return this.consumer(consumer).setControls(controls, signal);
   }
 
-  async resumeConsumer(consumer: string, signal?: AbortSignal): Promise<ConsumerInfo | null> {
-    const res = await this.client._queueResource(
-      'POST',
-      `${this.basePath()}/consumers/${pathSegment(consumer)}/resume`,
-      undefined,
-      signal,
-      true,
-    );
-    if (!res.ok) {
-      const msg = extractJsonError(res.text);
-      if (res.status === 404 && msg.includes('has no consumer')) return null;
-      throw new ResourceError(res.status, msg);
-    }
-    return parseConsumerControlsReply(JSON.parse(res.text) as Record<string, unknown>);
+  /** @deprecated Use `consumer(name).pause()`. */
+  pauseConsumer(consumer: string, signal?: AbortSignal): Promise<ConsumerInfo | null> {
+    return this.consumer(consumer).pause(signal);
   }
 
-  async deleteConsumer(consumer: string, signal?: AbortSignal): Promise<boolean> {
-    const res = await this.client._queueResource(
-      'DELETE',
-      `${this.basePath()}/consumers/${pathSegment(consumer)}`,
-      undefined,
-      signal,
-      true,
-    );
+  /** @deprecated Use `consumer(name).resume()`. */
+  resumeConsumer(consumer: string, signal?: AbortSignal): Promise<ConsumerInfo | null> {
+    return this.consumer(consumer).resume(signal);
+  }
+
+  /** @deprecated Use `consumer(name).delete()`. */
+  deleteConsumer(consumer: string, signal?: AbortSignal): Promise<boolean> {
+    return this.consumer(consumer).delete(signal);
+  }
+}
+
+/**
+ * Handle to one consumer's live controls over HTTP, from
+ * `http.queue(name).consumer(name)`.
+ */
+export class HttpConsumerHandle {
+  constructor(
+    private readonly client: HttpClient,
+    readonly queue: string,
+    readonly name: string,
+  ) {}
+
+  private get path(): string {
+    return `/queues/${pathSegment(this.queue)}/consumers/${pathSegment(this.name)}`;
+  }
+
+  /** Pause deliveries for this consumer (`null` if the queue has no such consumer). */
+  pause(signal?: AbortSignal): Promise<ConsumerInfo | null> {
+    return this.control('POST', 'pause', undefined, signal);
+  }
+
+  /** Resume deliveries for this consumer (`null` if the queue has no such consumer). */
+  resume(signal?: AbortSignal): Promise<ConsumerInfo | null> {
+    return this.control('POST', 'resume', undefined, signal);
+  }
+
+  /** Update this consumer's live controls (`null` if the queue has no such consumer). */
+  setControls(controls: QueueControls, signal?: AbortSignal): Promise<ConsumerInfo | null> {
+    return this.control('PATCH', 'controls', serializeQueueControls(controls), signal);
+  }
+
+  /** Delete (forget) this consumer's state (`false` if the queue did not exist). */
+  async delete(signal?: AbortSignal): Promise<boolean> {
+    const res = await this.client._resource('DELETE', this.path, undefined, signal, true);
     if (res.ok) return true;
     if (res.status === 404) return false;
     throw new ResourceError(res.status, extractJsonError(res.text));
+  }
+
+  private async control(
+    method: string,
+    action: 'pause' | 'resume' | 'controls',
+    body: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<ConsumerInfo | null> {
+    const res = await this.client._resource(method, `${this.path}/${action}`, body, signal, true);
+    if (!res.ok) {
+      const msg = extractJsonError(res.text);
+      if (res.status === 404 && msg.includes('has no consumer')) return null;
+      throw new ResourceError(res.status, msg);
+    }
+    return parseConsumerControlsReply(JSON.parse(res.text) as Record<string, unknown>);
+  }
+}
+
+/**
+ * Handle to one schedule over HTTP: create or update it, inspect it, pause and
+ * resume it, run it now, or delete it. From `http.schedule(name)`.
+ */
+export class HttpScheduleHandle {
+  constructor(
+    private readonly client: HttpClient,
+    readonly name: string,
+  ) {}
+
+  private get path(): string {
+    return `/schedules/${pathSegment(this.name)}`;
+  }
+
+  /** Create the schedule, or update its settings if they differ (requires a `read_write` token). */
+  async ensure(spec: ScheduleSpec, signal?: AbortSignal): Promise<AppliedSchedule> {
+    const res = await this.client._resource('PUT', this.path, serializeSchedule(spec), signal);
+    if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
+    return parseAppliedSchedule(JSON.parse(res.text) as Record<string, unknown>);
+  }
+
+  /** The schedule's settings and state (`null` if it does not exist). */
+  async info(signal?: AbortSignal): Promise<ScheduleInfo | null> {
+    const res = await this.client._resource('GET', this.path, undefined, signal);
+    if (res.ok) return parseScheduleInfo(JSON.parse(res.text) as Record<string, unknown>);
+    if (res.status === 404) return null;
+    throw new ResourceError(res.status, extractJsonError(res.text));
+  }
+
+  /** Pause the schedule (requires `read_write`). */
+  pause(signal?: AbortSignal): Promise<ScheduleInfo> {
+    return this.action('pause', signal);
+  }
+
+  /** Resume the paused schedule from its next tick (requires `read_write`). */
+  resume(signal?: AbortSignal): Promise<ScheduleInfo> {
+    return this.action('resume', signal);
+  }
+
+  /** Publish the schedule's message now, outside its ticks (requires `read_write`). */
+  run(signal?: AbortSignal): Promise<ScheduleInfo> {
+    return this.action('run', signal);
+  }
+
+  /** Delete the schedule (requires `read_write`): `false` if it did not exist. */
+  async delete(signal?: AbortSignal): Promise<boolean> {
+    const res = await this.client._resource('DELETE', this.path, undefined, signal);
+    if (res.ok) return true;
+    if (res.status === 404) return false;
+    throw new ResourceError(res.status, extractJsonError(res.text));
+  }
+
+  private async action(action: 'pause' | 'resume' | 'run', signal?: AbortSignal): Promise<ScheduleInfo> {
+    const res = await this.client._resource('POST', `${this.path}/${action}`, undefined, signal);
+    if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
+    return parseScheduleInfo(JSON.parse(res.text) as Record<string, unknown>);
   }
 }
 

@@ -137,22 +137,23 @@ returns:
 | `query_by` | `["title", "description"]` (`text` or `keyword` fields; required when `q` is non-empty and not `"*"`) |
 | `where` | `"price < $1 and brand = any($2) and inStock = true"` |
 | `params` | `[100, ["acme", "zeta"]]` (1-indexed `$1`, `$2`, …) |
-| `sort` | `["price asc", "score desc"]` (up to 3 keys; fields need `sort: true`) |
+| `sort` | `["price asc", "score desc"]` (up to 3 keys; fields need `sort: true`, `id` does not) |
 | `vector` | `{"field": "embedding", "values": [0.12, -0.4, ...]}` |
 | `include` | `["title", "price"]`, `["*"]`, or `{"field": "prices", "where": "priceListId = $1", "fields": ["amount"]}` |
 | `exclude` | `["embedding"]` (omit heavy fields) |
 | `join` | `["authors"]` or `[{"collection": "authors", "where": "country = 'SE'", "fields": ["name"]}]` (same catalog) |
 | `link` | `[{"catalog": "crm", "collection": "customers", "from": "customerId", "to": "id", "as": "customer", "fields": ["name", "tier"]}]` (cross-catalog result linking) |
 | `facets` | `["brand", {"field": "category", "selected": ["shoes"], "limit": 20, "prefix": "sh", "returnParent": true}]` |
-| `limit` | `20` (default `10`, max `250`; `0` for `found` and `facets` only) |
-| `offset` | `0` (`offset + limit ≤ 10_000`) |
+| `limit` | `20` (default `10`, max `250`, `5_000` when `sort` is `id` alone; `0` for `found` and `facets` only) |
+| `offset` | `0` (`offset + limit ≤ 10_000`; to read more, see *Reading a whole collection*) |
+| `snapshot` | id of a snapshot of the catalog to search in |
 
 ### `where` filter syntax
 
 SQL-like predicates with 1-indexed positional `params` (`$1`, `$2`, …):
 
 - **Boolean logic**: `and`, `or`, `(...)`
-- **Comparisons**: `=`, `!=` / `<>`, `<`, `<=`, `>`, `>=` (`<`..`>=` on `int`, `float`, `timestamptz`)
+- **Comparisons**: `=`, `!=` / `<>`, `<`, `<=`, `>`, `>=` (`<`..`>=` on `int`, `float`, `timestamptz`, and `id` in byte order)
 - **Sets & ranges**: `in (...)`, `not in (...)`, `= any($1)`, `!= all($1)` / `<> all($1)`, `between a and b`
 - **Nulls**: `is null`, `is not null`
 - **Strings**: single-quoted (`'O''Brien'`), double quotes for unusual identifiers (`"my-field"`). Values from outside always go in `$1` parameters (or `bind`, see *Untrusted input* in [SKILL.md]({{base}}/SKILL.md)).
@@ -163,6 +164,7 @@ SQL-like predicates with 1-indexed positional `params` (`$1`, `$2`, …):
 
 Up to 3 sort keys in `sort`:
 - Regular field (`sort: true`): `"price asc"`, `"createdAt desc"`, `"name asc"` (uses `locale`/`collation` if declared)
+- Document id: `"id asc"`, `"id desc"` (byte order; no `sort: true` needed)
 - Relevance: `"score desc"` (default when `q` is set)
 - Vector: `"vector_distance asc"` (default when `vector` is set)
 - Geo: `"distance(location, 59.33, 18.07) asc"` (populates `geo_distance_meters`)
@@ -238,6 +240,36 @@ or an object:
 that have a vector by exact cosine distance (`vector_distance` on each hit),
 combined with `q`, `where`, joins and facets. LDP never computes embeddings;
 exclude the raw vector from hits with `exclude: ["embedding"]`.
+
+### Reading a whole collection
+
+`offset` stops at 10,000. To export or walk a collection of any size, page by
+`id` in a **snapshot** of the catalog, until a page is **empty** (a long page
+may hold fewer hits than `limit` before the end):
+
+```ts
+await client.catalog('storefront').snapshot(async (snap) => {
+  const products = snap.collection('products');
+  for (let last = ''; ; ) {
+    const { hits } = await products.search({ where: 'id > $1', params: [last], sort: ['id'], limit: 5000 });
+    if (hits.length === 0) break;
+    // write the page …
+    last = hits.at(-1)!.document.id as string;
+  }
+});
+```
+
+Rust: `let snap = catalog.snapshot().await?`, `snap.search("products", &query).await?`,
+`snap.close().await?`. HTTP: `POST /v1/namespaces/{ns}/catalogs/{cat}/snapshots`
+(→ `{"snapshot", "idleTimeoutMs"}`), `"snapshot"` in the search body, `DELETE …/snapshots/{id}`.
+
+Every search in it sees the catalog's collections as they were, whatever is
+written meanwhile (documents embedded with `link` are read as they are now).
+It needs only `read_only`. It ends 60 seconds after its last search, when its
+node runs short of memory, and when that node restarts. Searches then fail
+with 404 `the snapshot has ended`: take a new one and start the export over.
+Outside a snapshot the same paging works, but may miss or include what is
+written meanwhile.
 
 ### Multi-search
 

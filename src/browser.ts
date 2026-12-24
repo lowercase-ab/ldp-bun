@@ -31,7 +31,7 @@ export {
   UnreachableError,
 } from './errors.ts';
 export type { ErrorKind, MigrationErrorKind } from './errors.ts';
-export { connectHttp, HttpClient, HttpQueueHandle } from './http.ts';
+export { connectHttp, HttpClient, HttpConsumerHandle, HttpQueueHandle, HttpScheduleHandle } from './http.ts';
 export {
   SPAN_KIND_CLIENT,
   SPAN_STATUS_ERROR,
@@ -171,10 +171,12 @@ export type {
   AppliedCollection,
   AppliedDatabase,
   AppliedKv,
+  AppliedKvStore,
   AppliedQueue,
   AppliedSchedule,
   Auth,
   Catalog,
+  CatalogSnapshot,
   CatalogInfo,
   CollationSpec,
   CollationStrength,
@@ -195,6 +197,7 @@ export type {
   EnsureCatalogOptions,
   EnsureDatabaseOptions,
   EnsureKvOptions,
+  EnsureKvStoreOptions,
   EnsureQueueOptions,
   FacetCount,
   FacetResult,
@@ -218,6 +221,7 @@ export type {
   JsonPayload,
   KvBatchItem,
   KvBatchWrite,
+  KvWrite,
   KvDeleteOptions,
   KvEntry,
   KvEvent,
@@ -225,6 +229,7 @@ export type {
   KvIncrOptions,
   KvIncrResult,
   KvInfo,
+  KvStoreInfo,
   KvOp,
   KvPutOptions,
   KvReply,
@@ -233,6 +238,7 @@ export type {
   KvScanResult,
   KvValue,
   KvWhenFull,
+  KvStoreWhenFull,
   LdpLogger,
   LinkSpec,
   Lock,

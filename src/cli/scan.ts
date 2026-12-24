@@ -645,7 +645,7 @@ function extractStaticStr(arg: Token[], fallbackOffset: number): StaticStrArg {
 }
 
 const MSG_INTERPOLATION =
-  'sql() does not allow ${...} interpolations; use $1, $2 query parameters (or client.sql() for dynamic SQL)';
+  'sql() does not allow ${...} interpolations; use $1, $2 query parameters (or db.sql() for dynamic SQL)';
 
 /** Collect `sql(...)` queries and diagnostics from one TypeScript source file. */
 export function scanSourceFile(
@@ -734,7 +734,7 @@ export function scanSourceFile(
       } else if (a.kind === 'templateExpr') {
         diag(a.offset, MSG_INTERPOLATION);
       } else {
-        diag(a.offset, 'sql() requires a static string or template literal (use client.sql() for dynamic SQL)');
+        diag(a.offset, 'sql() requires a static string or template literal (use db.sql() for dynamic SQL)');
       }
     } else if (args.length === 2) {
       const d = extractStaticStr(args[0]!, callOffset);
@@ -752,7 +752,7 @@ export function scanSourceFile(
       } else {
         diag(
           q.offset,
-          'the second argument to sql(database, query) must be a static string or template literal (use client.sql() for dynamic SQL)',
+          'the second argument to sql(database, query) must be a static string or template literal (use db.sql() for dynamic SQL)',
         );
       }
     } else {

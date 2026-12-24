@@ -9,15 +9,15 @@
 import type {
   AppliedCatalog,
   AppliedDatabase,
-  AppliedKv,
+  AppliedKvStore,
   AppliedQueue,
   CatalogInfo,
   DatabaseInfo,
   EnsureCatalogOptions,
   EnsureDatabaseOptions,
-  EnsureKvOptions,
+  EnsureKvStoreOptions,
   EnsureQueueOptions,
-  KvInfo,
+  KvStoreInfo,
   QueueInfo,
   ResourceApplied,
 } from './types.ts';
@@ -35,8 +35,10 @@ export interface ProvisionOptions {
   databases?: readonly string[] | Record<string, EnsureDatabaseOptions>;
   /** Search catalogs to create/update (array of names for defaults, or map of name -> options). */
   catalogs?: readonly string[] | Record<string, EnsureCatalogOptions>;
-  /** Key-value stores to create/update (array of names for defaults, or map of name -> options). */
-  kvs?: readonly string[] | Record<string, EnsureKvOptions>;
+  /** KV stores to create/update (array of names for defaults, or map of name -> options). */
+  kvStores?: readonly string[] | Record<string, EnsureKvStoreOptions>;
+  /** @deprecated The older name of `kvStores`. */
+  kvs?: readonly string[] | Record<string, EnsureKvStoreOptions>;
   /** Queues to create/update (map of name -> options; `subjects` is required per queue). */
   queues?: Record<string, EnsureQueueOptions>;
 }
@@ -44,7 +46,9 @@ export interface ProvisionOptions {
 export interface ProvisionReport {
   databases: Array<{ name: string; applied: ResourceApplied; database: DatabaseInfo }>;
   catalogs: Array<{ name: string; applied: ResourceApplied; catalog: CatalogInfo }>;
-  kvs: Array<{ name: string; applied: ResourceApplied; kv: KvInfo }>;
+  kvStores: Array<{ name: string; applied: ResourceApplied; kvStore: KvStoreInfo; /** @deprecated */ kv: KvStoreInfo }>;
+  /** @deprecated The older name of `kvStores` (the same array). */
+  kvs: ProvisionReport['kvStores'];
   queues: Array<{ name: string; applied: ResourceApplied; queue: QueueInfo }>;
 }
 
@@ -52,15 +56,19 @@ export interface ProvisionReport {
 export function provisionContainerNames(opts: ProvisionOptions): {
   databases: string[];
   catalogs: string[];
+  kvStores: string[];
+  /** @deprecated The older name of `kvStores`. */
   kvs: string[];
   queues: string[];
 } {
   const namesOf = (v?: readonly string[] | Record<string, unknown>): string[] =>
     !v ? [] : Array.isArray(v) ? [...v] : Object.keys(v);
+  const kvStores = [...new Set([...namesOf(opts.kvStores), ...namesOf(opts.kvs)])];
   return {
     databases: namesOf(opts.databases),
     catalogs: namesOf(opts.catalogs),
-    kvs: namesOf(opts.kvs),
+    kvStores,
+    kvs: kvStores,
     queues: opts.queues ? Object.keys(opts.queues) : [],
   };
 }
@@ -80,7 +88,7 @@ export interface NamespaceAdminClient {
   _deleteDatabase(name: string): Promise<boolean>;
   _ensureCatalog(name: string, opts?: EnsureCatalogOptions): Promise<AppliedCatalog>;
   _deleteCatalog(name: string): Promise<boolean>;
-  _ensureKv(name: string, opts?: EnsureKvOptions): Promise<AppliedKv>;
+  _ensureKv(name: string, opts?: EnsureKvStoreOptions): Promise<Pick<AppliedKvStore, 'applied' | 'kv'>>;
   _deleteKv(name: string): Promise<boolean>;
   _ensureQueue(name: string, opts: EnsureQueueOptions): Promise<AppliedQueue>;
   _deleteQueue(name: string): Promise<boolean>;
@@ -93,7 +101,7 @@ export interface HttpNamespaceAdminClient {
   _deleteDatabase(name: string, signal?: AbortSignal): Promise<boolean>;
   _ensureCatalog(name: string, opts?: EnsureCatalogOptions, signal?: AbortSignal): Promise<AppliedCatalog>;
   _deleteCatalog(name: string, signal?: AbortSignal): Promise<boolean>;
-  _ensureKv(name: string, opts?: EnsureKvOptions, signal?: AbortSignal): Promise<AppliedKv>;
+  _ensureKv(name: string, opts?: EnsureKvStoreOptions, signal?: AbortSignal): Promise<Pick<AppliedKvStore, 'applied' | 'kv'>>;
   _deleteKv(name: string, signal?: AbortSignal): Promise<boolean>;
   _ensureQueue(name: string, opts: EnsureQueueOptions, signal?: AbortSignal): Promise<AppliedQueue>;
   _deleteQueue(name: string, signal?: AbortSignal): Promise<boolean>;
@@ -108,7 +116,8 @@ export async function runProvision(
   client: NamespaceAdminClient,
   opts: ProvisionOptions,
 ): Promise<ProvisionReport> {
-  const report: ProvisionReport = { databases: [], catalogs: [], kvs: [], queues: [] };
+  const kvStores: ProvisionReport['kvStores'] = [];
+  const report: ProvisionReport = { databases: [], catalogs: [], kvStores, kvs: kvStores, queues: [] };
 
   for (const [name, spec] of entriesOf(opts.databases)) {
     const res = await client._ensureDatabase(name, spec);
@@ -118,9 +127,9 @@ export async function runProvision(
     const res = await client._ensureCatalog(name, spec);
     report.catalogs.push({ name, applied: res.applied, catalog: res.catalog });
   }
-  for (const [name, spec] of entriesOf(opts.kvs)) {
+  for (const [name, spec] of [...entriesOf(opts.kvStores), ...entriesOf(opts.kvs)]) {
     const res = await client._ensureKv(name, spec);
-    report.kvs.push({ name, applied: res.applied, kv: res.kv });
+    kvStores.push({ name, applied: res.applied, kvStore: res.kv, kv: res.kv });
   }
   for (const [name, spec] of Object.entries(opts.queues ?? {})) {
     const res = await client._ensureQueue(name, spec);
@@ -133,7 +142,7 @@ export async function runProvision(
 /**
  * Explicit namespace-admin handle obtained via `client.admin()`.
  *
- * Groups infrastructure container mutations (databases, catalogs, key-values,
+ * Groups infrastructure container mutations (databases, catalogs, KV stores,
  * queues) separately from everyday `read_write` application operations so
  * bootstrap/provisioning code stays visually and structurally distinct.
  */
@@ -167,9 +176,14 @@ export class NamespaceAdmin {
   }
 
 
-  /** Delete a key-value store (`false` if absent; namespace `admin`). */
-  deleteKv(name: string): Promise<boolean> {
+  /** Delete a KV store (`false` if absent; namespace `admin`). */
+  deleteKvStore(name: string): Promise<boolean> {
     return this.client._deleteKv(name);
+  }
+
+  /** @deprecated The older name of `deleteKvStore`. */
+  deleteKv(name: string): Promise<boolean> {
+    return this.deleteKvStore(name);
   }
 
 
@@ -197,7 +211,8 @@ export class HttpNamespaceAdmin {
 
   /** Idempotently create or update every container in `opts` (namespace `admin`). */
   async provision(opts: ProvisionOptions, signal?: AbortSignal): Promise<ProvisionReport> {
-    const report: ProvisionReport = { databases: [], catalogs: [], kvs: [], queues: [] };
+    const kvStores: ProvisionReport['kvStores'] = [];
+    const report: ProvisionReport = { databases: [], catalogs: [], kvStores, kvs: kvStores, queues: [] };
 
     for (const [name, spec] of entriesOf(opts.databases)) {
       const res = await this.client._ensureDatabase(name, spec, signal);
@@ -207,9 +222,9 @@ export class HttpNamespaceAdmin {
       const res = await this.client._ensureCatalog(name, spec, signal);
       report.catalogs.push({ name, applied: res.applied, catalog: res.catalog });
     }
-    for (const [name, spec] of entriesOf(opts.kvs)) {
+    for (const [name, spec] of [...entriesOf(opts.kvStores), ...entriesOf(opts.kvs)]) {
       const res = await this.client._ensureKv(name, spec, signal);
-      report.kvs.push({ name, applied: res.applied, kv: res.kv });
+      kvStores.push({ name, applied: res.applied, kvStore: res.kv, kv: res.kv });
     }
     for (const [name, spec] of Object.entries(opts.queues ?? {})) {
       const res = await this.client._ensureQueue(name, spec, signal);
@@ -232,9 +247,14 @@ export class HttpNamespaceAdmin {
   }
 
 
-  /** Delete a key-value store (`false` if absent; namespace `admin`). */
-  deleteKv(name: string, signal?: AbortSignal): Promise<boolean> {
+  /** Delete a KV store (`false` if absent; namespace `admin`). */
+  deleteKvStore(name: string, signal?: AbortSignal): Promise<boolean> {
     return this.client._deleteKv(name, signal);
+  }
+
+  /** @deprecated The older name of `deleteKvStore`. */
+  deleteKv(name: string, signal?: AbortSignal): Promise<boolean> {
+    return this.deleteKvStore(name, signal);
   }
 
 

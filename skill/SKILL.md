@@ -1,6 +1,6 @@
 ---
 name: ldp
-description: Use LDP (the Lowercase Data Platform) from application code - pub/sub subjects, durable queues, versioned key-values, distributed locks, SQL databases and search collections in one clustered service. Use when code connects to LDP or ldp, uses an ldp_ API token, the ldp-client crate, the ldp JavaScript package, or ports 7421-7423.
+description: Use LDP (the Lowercase Data Platform) from application code - pub/sub subjects, durable queues, versioned KV stores, distributed locks, SQL databases and search collections in one clustered service. Use when code connects to LDP or ldp, uses an ldp_ API token, the ldp-client crate, the ldp JavaScript package, or ports 7421-7423.
 ---
 
 # LDP
@@ -12,7 +12,7 @@ It holds, grouped in **namespaces**:
 | --- | --- | --- |
 | **Subjects** | Stateless pub/sub on dot-separated subjects, `*` / `>` wildcards, request/reply | NATS core |
 | **Queues** | Retained logs that collect subjects, read by named consumers with leases and acks (at least once) | NATS JetStream work queues |
-| **Key-values** | Versioned values under ordered keys: compare-and-set, range scans, atomic multi-key batches, TTL, size limits, optional publishing of updates to subjects | Redis / etcd |
+| **KV stores** | Versioned values under ordered keys: compare-and-set, range scans, atomic multi-key batches, TTL, size limits, optional publishing of updates to subjects | Redis / etcd |
 | **Locks** | Read/write locks by name (writers up to `max_writers`: counting locks) with leases and fencing tokens | etcd / Redlock |
 | **Databases** | Replicated SQL databases (serializable, PostgreSQL-like dialect) | Postgres / CockroachDB |
 | **Search catalogs & collections** | Named search catalogs (each its own Raft group) holding collections with full-text, faceted, nested, joined, cross-catalog linked, vector and geo search over JSON documents | Elasticsearch / Meilisearch |
@@ -25,13 +25,13 @@ It holds, grouped in **namespaces**:
 | Rust | [rust.md]({{base}}/rust.md) |
 | Node.js, Deno or another non-Bun JavaScript runtime | [typescript.md]({{base}}/typescript.md) |
 | Any other language (Python, Go, …), plain browser `fetch`, or `curl` | [http.md]({{base}}/http.md) |
-| Shell scripts, setup (namespaces, tokens, key-values, queues, databases, catalogs), debugging | [cli.md]({{base}}/cli.md) |
-| SQL: schemas, queries, migrations, triggers, sending rows to subjects/key-values/collections | [sql.md]({{base}}/sql.md) |
+| Shell scripts, setup (namespaces, tokens, KV stores, queues, databases, catalogs), debugging | [cli.md]({{base}}/cli.md) |
+| SQL: schemas, queries, migrations, triggers, sending rows to subjects/KV stores/collections | [sql.md]({{base}}/sql.md) |
 | Search: catalogs, collection schemas, SQL-like queries, disjunctive facets, nested arrays, joins, cross-catalog links, vector and geo search | [search.md]({{base}}/search.md) |
 
 Pick **one** client file. Bun and Rust are the first-class (Tier 1) clients
 with every feature; the Node client (Tier 2) covers the core; HTTP covers
-subjects/ingest, SQL, search, locks and namespace resources, but not key-value
+subjects/ingest, SQL, search, locks and namespace resources, but not KV store
 reads/writes, subscriptions or queue consumers. Add `sql.md` or `search.md`
 when the work touches those. Everything is also listed at
 [{{base}}/index.json]({{base}}/index.json).
@@ -68,10 +68,10 @@ connect. A local dev node is usually `127.0.0.1:7423?pin=…` (binary) and
   role per namespace: `read_only` (subscribe, read, search, stale reads, inspect
   containers/locks/schedules, peek/list queue metrics, inspect & wait on SQL
   outboxes/syncs, and diff search schemas via `diffSchema`), `read_write` (everything applications own at
-  runtime: publish, write/clear KVs, consume/delete/purge/requeue/control queues, take locks, manage delayed
+  runtime: publish, write/clear KV stores, consume/delete/purge/requeue/control queues, take locks, manage delayed
   messages & schedules, run SQL DML/DDL/migrations, ensure & delete search
   collections and write documents), or `admin` (manage namespace tokens and
-  provision/configure/delete infrastructure containers: KVs, queues, databases,
+  provision/configure/delete infrastructure containers: KV stores, queues, databases,
   search catalogs). Applications should run with a **`read_write`** token
   (`LDP_TOKEN`), not `admin`; never commit tokens.
 - **Users** are people signing in to the web UI; clients can also log in with
@@ -82,15 +82,15 @@ connect. A local dev node is usually `127.0.0.1:7423?pin=…` (binary) and
 | Thing | Created by | How |
 | --- | --- | --- |
 | Namespace, API token | cluster admin | web UI, or `ldp admin ns create` / `ldp admin token create` |
-| Key-value | namespace admin | web UI, `ldp admin kv create`, or an explicit bootstrap step (`admin.admin().provision(...)` with `LDP_ADMIN_TOKEN`) |
+| KV store | namespace admin | web UI, `ldp admin kv-store create`, or an explicit bootstrap step (`admin.admin().provision(...)` with `LDP_ADMIN_TOKEN`) |
 | Queue | namespace admin | web UI, `ldp admin queue create`, or an explicit bootstrap step (`admin.admin().provision(...)` with `LDP_ADMIN_TOKEN`) |
 | Database | namespace admin | web UI, `ldp admin db create`, or an explicit bootstrap step (`admin.admin().provision(...)` with `LDP_ADMIN_TOKEN`); tables come from SQL migrations |
 | Search catalog | namespace admin | web UI, `ldp admin catalog create`, or an explicit bootstrap step (`admin.admin().provision(...)` with `LDP_ADMIN_TOKEN`) |
 | Search collection | application (`read_write`), inside a catalog | `client.setup(...)` or `catalog(c).ensureCollection` / `catalog(c).ensure_collection` at startup (idempotent), `ldp collection -c <catalog> ensure`, or `PUT /v1/…/catalogs/{catalog}/collections/{name}` |
-| Schedules | application (`read_write`) | `client.setup(...)` or `ensureSchedule` / `ensure_schedule` at startup (idempotent), or `PUT /v1/…/schedules/{name}` |
+| Schedules | application (`read_write`) | `client.setup(...)` or `client.schedule(name).ensure(...)` at startup (idempotent), or `PUT /v1/…/schedules/{name}` |
 | Subjects, locks, delayed messages | nobody (`read_write`) | just use them |
 
-Namespaces, API tokens, and durable containers (KVs, queues, databases, search
+Namespaces, API tokens, and durable containers (KV stores, queues, databases, search
 catalogs) are provisioned out-of-band by an administrator (`ldp admin`, the web
 UI, or an explicit bootstrap step connecting via `connectAdminFromEnv()` /
 `Client::connect_admin_from_env()` with `LDP_ADMIN_TOKEN` and calling
@@ -205,7 +205,7 @@ Values from a request must stay values. Never build SQL, a search `where` or
 
 ## Naming conventions
 
-- Namespaces, databases, key-values, queues, consumers, collections, tables
+- Namespaces, databases, KV stores, queues, consumers, collections, tables
   and columns: lowercase `snake_case` (`order_events`, `users_by_email`).
   Collections and tables plural.
 - Subjects: dot-separated lowercase tokens, most general first
@@ -219,10 +219,10 @@ Values from a request must stay values. Never build SQL, a search `where` or
 
 - Event fan-out to whoever is listening (cache invalidation, live updates): subjects.
 - Work that must be done once, survive restarts or be retried: queue + stored publish.
-- Hot lookups, sessions, counters with CAS, caches (with TTL / LRU eviction): key-values.
-- React to every change of a key-value (indexers, read models): configure `publish_to` on the key-value (emits `<prefix>.put`, `.delete`, `.expire`, `.evict` via the shard outbox), then subscribe live or collect in a normal queue.
+- Hot lookups, sessions, counters with CAS, caches (with TTL / LRU eviction): KV stores.
+- React to every change of a KV store (indexers, read models): configure `publish_to` on the KV store (emits `<prefix>.put`, `.delete`, `.expire`, `.evict` via the shard outbox), then subscribe live or collect in a normal queue.
 - Relational data, transactions, reporting: a database. Its triggers and
-  `select … into subject | kv | collection` keep subjects, key-values and
+  `select … into subject | kv store | collection` keep subjects, KV stores and
   search in step after each commit (see [sql.md]({{base}}/sql.md)).
 - Text/faceted/vector/geo search: a collection.
 - Do something later (reminders, timeouts, retries with backoff): a delayed publish.

@@ -90,7 +90,7 @@ export interface SimBootstrapOptions {
   namespace?: string;
   /** Default SQL database for `setup` migrations (defaults to `sim.defaultDatabase`). */
   database?: string;
-  /** Admin-level containers to provision (databases, catalogs, KVs, queues). */
+  /** Admin-level containers to provision (databases, catalogs, KV stores, queues). */
   provision?: ProvisionOptions;
   /** Application-level `client.setup(...)` plan (migrations, collections, schedules). */
   setup?: SetupOptions;
@@ -144,7 +144,7 @@ export interface StartSimOptions {
   image?: string;
   /** Docker CLI binary name or path (default: `'docker'`). */
   dockerBin?: string;
-  /** Default namespace pre-created and used by `sim.connect()` / `sim.kv()` (default: `"default"`). */
+  /** Default namespace pre-created and used by `sim.connect()` / `sim.kvStore()` (default: `"default"`). */
   namespace?: string;
   /** Additional namespaces to pre-create on startup. */
   namespaces?: string[];
@@ -234,7 +234,10 @@ export interface SimClockController {
   unfreeze(): Promise<ClockStatus>;
 }
 
-export interface SimKvController {
+/** @deprecated The older name of {@link SimKvStoreController}. */
+export type SimKvController = SimKvStoreController;
+
+export interface SimKvStoreController {
   evict(keys: readonly string[], opts?: { emitEvents?: boolean }): Promise<number>;
   evictPrefix(prefix: string, opts?: { emitEvents?: boolean }): Promise<number>;
   evictAll(opts?: { emitEvents?: boolean }): Promise<number>;
@@ -297,7 +300,7 @@ export class SimHarness implements AsyncDisposable {
   readonly httpUrl: string;
   readonly simUrl: string;
   /** The web UI on the simulator's HTTP port: open it in a browser to look at
-   * and change the data (SQL editor, key-values, queues, search). No sign-in. */
+   * and change the data (SQL editor, KV stores, queues, search). No sign-in. */
   readonly uiUrl: string;
   readonly token: string;
   readonly defaultNamespace: string;
@@ -478,7 +481,7 @@ export class SimHarness implements AsyncDisposable {
   }
 
   /**
-   * Idempotently provision admin-level containers (databases, catalogs, KVs,
+   * Idempotently provision admin-level containers (databases, catalogs, KV stores,
    * queues) using the simulator's admin token. Remembers the manifest by
    * default so `sim.reset()` re-applies it automatically.
    */
@@ -593,7 +596,7 @@ export class SimHarness implements AsyncDisposable {
   }
 
   /** Cache-busting, `KV_FULL`, and stale-read lag controls for a KV store. */
-  kv(name: string, namespace = this.defaultNamespace): SimKvController {
+  kvStore(name: string, namespace = this.defaultNamespace): SimKvStoreController {
     const base = `/namespaces/${encodeURIComponent(namespace)}/kvs/${encodeURIComponent(name)}`;
     return {
       evict: async (keys, opts) =>
@@ -624,6 +627,11 @@ export class SimHarness implements AsyncDisposable {
         await this.control('POST', `${base}/stale_lag`, { enabled });
       },
     };
+  }
+
+  /** @deprecated The older name of `kvStore`. */
+  kv(name: string, namespace = this.defaultNamespace): SimKvStoreController {
+    return this.kvStore(name, namespace);
   }
 
   /** Stale-read lag controls for a SQL database. */

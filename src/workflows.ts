@@ -676,7 +676,8 @@ export class WorkflowWorker {
     const stop = this.stopCtl.signal;
     const prefix = `wf.${WORKFLOWS_VERSION}.wake.${def.kind}.`;
     const consumer = this.client
-      .consumer(this.opts.queue ?? DEFAULT_WAKE_QUEUE, workerConsumer(def.kind))
+      .queue(this.opts.queue ?? DEFAULT_WAKE_QUEUE)
+      .consumer(workerConsumer(def.kind))
       .filter(`${prefix}>`)
       // One wake at a time, and only once a slot is free: nothing waits leased in a buffer.
       .batch(1);

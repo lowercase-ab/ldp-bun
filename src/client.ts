@@ -47,6 +47,7 @@ import {
 import { pathSegment } from './path.ts';
 import { DecodedDelivered, DecodedKvEntry, PING, type WireKvBatchItem, decodeUtf8, encodePub } from './proto.ts';
 import * as sw from './searchwire.ts';
+import { runInSnapshot } from './snapshot.ts';
 import { InFlightDisconnectError, parseAddr, TcpConn, type TcpSqlStream } from './socket.ts';
 import { NO_PIN, splitPin } from './tls.ts';
 import {
@@ -80,11 +81,12 @@ import {
   type AppliedCatalog,
   type AppliedCollection,
   type AppliedDatabase,
-  type AppliedKv,
+  type AppliedKvStore,
   type AppliedQueue,
   type AppliedSchedule,
   type Auth,
   type Catalog,
+  type CatalogSnapshot,
   type CatalogInfo,
   type Collection,
   type CollectionInfo,
@@ -105,7 +107,7 @@ import {
   EMPTY_BYTES,
   type EnsureCatalogOptions,
   type EnsureDatabaseOptions,
-  type EnsureKvOptions,
+  type EnsureKvStoreOptions,
   type EnsureQueueOptions,
   ERR_PERMISSION,
   ERR_SUBJECT,
@@ -114,11 +116,12 @@ import {
   type ImportItemResult,
   type KeepAliveOptions,
   type KvBatchWrite,
+  type KvWrite,
   type KvDeleteOptions,
   type KvEntry,
   type KvIncrOptions,
   type KvIncrResult,
-  type KvInfo,
+  type KvStoreInfo,
   type KvPutOptions,
   type KvReply,
   type KvScanItem,
@@ -126,6 +129,7 @@ import {
   type KvScanResult,
   type KvValue,
   KV_MOVED,
+  KV_INVALID,
   KV_UNAVAILABLE,
   KV_UNKNOWN,
   type Lock,
@@ -783,22 +787,22 @@ export class Consumer implements AsyncIterable<Delivery> {
 
   /** Pause deliveries for this consumer on its queue. */
   pause(): Promise<ConsumerInfo | null> {
-    return this.client.queue(this.queue).pauseConsumer(this.name);
+    return this.client._consumerPauseAction(this.queue, this.name, 'pause');
   }
 
   /** Resume deliveries for this consumer on its queue. */
   resume(): Promise<ConsumerInfo | null> {
-    return this.client.queue(this.queue).resumeConsumer(this.name);
+    return this.client._consumerPauseAction(this.queue, this.name, 'resume');
   }
 
   /** Update live controls (`paused`, `rateLimit`, `maxInFlight`) for this consumer. */
   setControls(controls: QueueControls): Promise<ConsumerInfo | null> {
-    return this.client.queue(this.queue).setConsumerControls(this.name, controls);
+    return this.client._setConsumerControls(this.queue, this.name, controls);
   }
 
   /** Delete (forget) this consumer's state on the queue. */
   delete(): Promise<boolean> {
-    return this.client.queue(this.queue).deleteConsumer(this.name);
+    return this.client._deleteConsumer(this.queue, this.name);
   }
 }
 
@@ -809,6 +813,69 @@ function toBigIntSeq(v: bigint | number): bigint {
 function assertQueueSeg(what: string, value: string): void {
   if (!value || value.includes('/') || value.includes('?') || value.includes('#')) {
     throw new TypeError(`invalid ${what} name '${value}'`);
+  }
+}
+
+/**
+ * Handle to one schedule: create or update it, inspect it, pause and resume it,
+ * run it now, or delete it. From `client.schedule(name)`.
+ */
+export class ScheduleHandle {
+  constructor(
+    private readonly client: Client,
+    readonly name: string,
+  ) {}
+
+  private get path(): string {
+    return `/schedules/${pathSegment(this.name)}`;
+  }
+
+  /**
+   * Create the schedule, or update its settings if they differ (requires
+   * namespace `read_write` role): the cluster publishes to its subject once per
+   * tick (interval or cron), from one node.
+   */
+  async ensure(spec: ScheduleSpec): Promise<AppliedSchedule> {
+    const answer = await this.client.adminRequest('PUT', this.path, serializeSchedule(spec));
+    if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
+    return parseAppliedSchedule(answer.json<Record<string, unknown>>());
+  }
+
+  /** The schedule's settings and state (`null` if it does not exist). */
+  async info(): Promise<ScheduleInfo | null> {
+    const answer = await this.client.adminRequest('GET', this.path);
+    if (answer.ok) return parseScheduleInfo(answer.json<Record<string, unknown>>());
+    if (answer.status === 404) return null;
+    throw new ResourceError(answer.status, extractAdminError(answer));
+  }
+
+  /** Pause the schedule (requires namespace `read_write` role). */
+  pause(): Promise<ScheduleInfo> {
+    return this.action('pause');
+  }
+
+  /** Resume the paused schedule from its next tick (requires namespace `read_write` role). */
+  resume(): Promise<ScheduleInfo> {
+    return this.action('resume');
+  }
+
+  /** Publish the schedule's message now, outside its ticks (read-write access). */
+  run(): Promise<ScheduleInfo> {
+    return this.action('run');
+  }
+
+  /** Delete the schedule (requires namespace `read_write` role): `false` if it did not exist. */
+  async delete(): Promise<boolean> {
+    const answer = await this.client.adminRequest('DELETE', this.path);
+    if (answer.ok) return true;
+    if (answer.status === 404) return false;
+    throw new ResourceError(answer.status, extractAdminError(answer));
+  }
+
+  private async action(action: 'pause' | 'resume' | 'run'): Promise<ScheduleInfo> {
+    const answer = await this.client.adminRequest('POST', `${this.path}/${action}`);
+    if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
+    return parseScheduleInfo(answer.json<Record<string, unknown>>());
   }
 }
 
@@ -864,24 +931,29 @@ export class QueueHandle {
     return this.client._queuePauseAction(this.name, 'resume');
   }
 
+  /** Open a named consumer of this queue. Clients using the same name share its messages. */
   consumer(name: string): Consumer {
-    return this.client.consumer(this.name, name);
+    return new Consumer(this.client, this.name, name);
   }
 
+  /** @deprecated Use `consumer(name).setControls(…)`. */
   setConsumerControls(consumer: string, controls: QueueControls): Promise<ConsumerInfo | null> {
-    return this.client._setConsumerControls(this.name, consumer, controls);
+    return this.consumer(consumer).setControls(controls);
   }
 
+  /** @deprecated Use `consumer(name).pause()`. */
   pauseConsumer(consumer: string): Promise<ConsumerInfo | null> {
-    return this.client._consumerPauseAction(this.name, consumer, 'pause');
+    return this.consumer(consumer).pause();
   }
 
+  /** @deprecated Use `consumer(name).resume()`. */
   resumeConsumer(consumer: string): Promise<ConsumerInfo | null> {
-    return this.client._consumerPauseAction(this.name, consumer, 'resume');
+    return this.consumer(consumer).resume();
   }
 
+  /** @deprecated Use `consumer(name).delete()`. */
   deleteConsumer(consumer: string): Promise<boolean> {
-    return this.client._deleteConsumer(this.name, consumer);
+    return this.consumer(consumer).delete();
   }
 }
 
@@ -899,8 +971,8 @@ function toSignedI64(delta: number | bigint): bigint {
   return BigInt(delta);
 }
 
-/** Handle to one key-value store in the client's namespace (mirrors Rust `ldp_client::Kv`). */
-export class Kv {
+/** Handle to one KV store in the client's namespace (mirrors Rust `ldp_client::KvStore`). */
+export class KvStore {
   constructor(
     private readonly client: Client,
     readonly name: string,
@@ -935,7 +1007,7 @@ export class Kv {
     return reply.version;
   }
 
-  /** Shorthand for `put(key, value, { ...opts, sync: true })` (mirrors Rust `Kv::put_sync`). */
+  /** Shorthand for `put(key, value, { ...opts, sync: true })` (mirrors Rust `KvStore::put_sync`). */
   putSync(key: Uint8Array | string, value: PayloadInput, opts?: Omit<KvPutOptions, 'sync'>): Promise<bigint> {
     return this.put(key, value, { ...opts, sync: true });
   }
@@ -950,7 +1022,7 @@ export class Kv {
     return reply.version;
   }
 
-  /** Shorthand for `delete(key, { ...opts, sync: true })` (mirrors Rust `Kv::delete_sync`). */
+  /** Shorthand for `delete(key, { ...opts, sync: true })` (mirrors Rust `KvStore::delete_sync`). */
   deleteSync(key: Uint8Array | string, opts?: Omit<KvDeleteOptions, 'sync'>): Promise<bigint> {
     return this.delete(key, { ...opts, sync: true });
   }
@@ -970,7 +1042,7 @@ export class Kv {
     return { value: reply.value, version: reply.version };
   }
 
-  /** Shorthand for `incr(key, delta, { ...opts, sync: true })` (mirrors Rust `Kv::incr_sync`). */
+  /** Shorthand for `incr(key, delta, { ...opts, sync: true })` (mirrors Rust `KvStore::incr_sync`). */
   incrSync(
     key: Uint8Array | string,
     delta: number | bigint = 1,
@@ -989,7 +1061,7 @@ export class Kv {
     return this.incr(key, -d, opts);
   }
 
-  /** Shorthand for `decr(key, delta, { ...opts, sync: true })` (mirrors Rust `Kv::decr_sync`). */
+  /** Shorthand for `decr(key, delta, { ...opts, sync: true })` (mirrors Rust `KvStore::decr_sync`). */
   decrSync(
     key: Uint8Array | string,
     delta: number | bigint = 1,
@@ -1019,10 +1091,20 @@ export class Kv {
     return this.scan({ ...opts, stale: true });
   }
 
+  /** Write or delete several keys atomically: all of the writes happen or none. Returns the version of each. */
+  batch(writes: readonly KvWrite[], opts?: { sync?: boolean }): Promise<bigint[]> {
+    return this.client._kvBatch(this.name, writes, opts);
+  }
+
+  /** Shorthand for `batch(writes, { sync: true })` (mirrors Rust `KvStore::batch_sync`). */
+  batchSync(writes: readonly KvWrite[]): Promise<bigint[]> {
+    return this.batch(writes, { sync: true });
+  }
+
   /**
    * Delete every key starting with `prefix` in batches; returns the total
    * number of keys deleted. `prefix` must not be empty; call `clear()` to
-   * delete all keys in this key-value store.
+   * delete all keys in this KV store.
    */
   async deletePrefix(prefix: Uint8Array | string): Promise<number> {
     const prefixBytes = typeof prefix === 'string' ? Buffer.from(prefix, 'utf8') : prefix;
@@ -1039,11 +1121,11 @@ export class Kv {
     for (;;) {
       const page = await this.scan({ start: cursor, end, limit: 256 });
       if (page.items.length === 0) break;
-      const items: KvBatchWrite[] = new Array(page.items.length);
+      const items: KvWrite[] = new Array(page.items.length);
       for (let i = 0; i < page.items.length; i++) {
-        items[i] = { kv: this.name, key: page.items[i]!.key, value: null };
+        items[i] = { key: page.items[i]!.key, value: null };
       }
-      await this.client.kvBatch(items);
+      await this.batch(items);
       deleted += items.length;
       if (!page.more) break;
       const lastKey = page.items[page.items.length - 1]!.key;
@@ -1055,11 +1137,16 @@ export class Kv {
     return deleted;
   }
 
-  /** Delete all keys in this key-value store; returns the number of keys deleted. */
+  /** Delete all keys in this KV store; returns the number of keys deleted. */
   clear(): Promise<number> {
     return this.deletePrefixInner(EMPTY_BYTES);
   }
 }
+
+/** @deprecated The older name of {@link KvStore}. */
+export const Kv = KvStore;
+/** @deprecated The older name of {@link KvStore}. */
+export type Kv = KvStore;
 
 function kvPrefixEnd(prefix: Uint8Array): Uint8Array {
   for (let i = prefix.length - 1; i >= 0; i--) {
@@ -1188,7 +1275,7 @@ export class Client implements AsyncDisposable {
   /**
    * Return an explicit namespace-admin handle (`NamespaceAdmin`) for
    * provisioning or deleting durable infrastructure containers (databases,
-   * catalogs, key-values, queues). Requires a namespace `admin` token.
+   * catalogs, KV stores, queues). Requires a namespace `admin` token.
    */
   admin(): NamespaceAdmin {
     return new NamespaceAdmin(this);
@@ -1454,22 +1541,36 @@ export class Client implements AsyncDisposable {
     });
   }
 
-  // --- Key-Values ---
+  // --- KV Stores ---
 
-  /** Open a handle to key-value `name` in this connection's namespace. */
-  kv(name: string): Kv {
-    return new Kv(this, name);
+  /** Open a handle to KV store `name` in this connection's namespace. */
+  kvStore(name: string): KvStore {
+    return new KvStore(this, name);
   }
 
-  /** Atomically write or delete several keys of one key-value (every item names the same `kv`). */
-  async kvBatch(items: readonly KvBatchWrite[], opts?: { sync?: boolean }): Promise<bigint[]> {
+  /** @deprecated The older name of `kvStore`. */
+  kv(name: string): KvStore {
+    return this.kvStore(name);
+  }
+
+  /** @deprecated Use `kvStore(name).batch(writes)`; here every item names the same KV store. */
+  kvBatch(items: readonly KvBatchWrite[], opts?: { sync?: boolean }): Promise<bigint[]> {
+    return this._kvBatch(items[0]?.kv ?? '', items, opts);
+  }
+
+  /** Internal: `KvStore.batch`, and `kvBatch`, whose items name their KV store. */
+  async _kvBatch(
+    store: string,
+    items: readonly (KvWrite & { kv?: string })[],
+    opts?: { sync?: boolean },
+  ): Promise<bigint[]> {
     if (items.length === 0) throw new KvError('a batch has 1 to 1000 writes', 6);
     const wireItems: WireKvBatchItem[] = new Array(items.length);
     for (let i = 0; i < items.length; i++) {
       const item = items[i]!;
       if (item.value === undefined || item.value === null) {
         wireItems[i] = {
-          kv: item.kv,
+          kv: item.kv ?? store,
           key: item.key,
           value: null,
           expect: item.expect,
@@ -1479,7 +1580,7 @@ export class Client implements AsyncDisposable {
         const encoded = encodePayload(item.value, normalizeHeaders(item.headers));
         validateHeaders(encoded.headers);
         wireItems[i] = {
-          kv: item.kv,
+          kv: item.kv ?? store,
           key: item.key,
           value: encoded.data,
           headers: encoded.headers,
@@ -1488,14 +1589,13 @@ export class Client implements AsyncDisposable {
         };
       }
     }
-    const firstKv = items[0]!.kv;
     const sync = Boolean(opts?.sync);
-    const reply = await this._kvWrite('batch', firstKv, (conn, trace) => conn.kvBatch(firstKv, wireItems, sync, trace));
+    const reply = await this._kvWrite('batch', store, (conn, trace) => conn.kvBatch(store, wireItems, sync, trace));
     if (reply.kind !== 'versions') throw new KvError('unexpected reply', 0);
     return reply.versions;
   }
 
-  /** Shorthand for `kvBatch(items, { sync: true })` (mirrors Rust `Client::kv_batch_sync`). */
+  /** @deprecated Use `kvStore(name).batchSync(writes)`. */
   kvBatchSync(items: readonly KvBatchWrite[]): Promise<bigint[]> {
     return this.kvBatch(items, { sync: true });
   }
@@ -1558,7 +1658,7 @@ export class Client implements AsyncDisposable {
           wait = Math.min(wait * 2, 500);
           continue;
         }
-        throw new KvError(`the key-value moved to ${reply.message}`, KV_UNAVAILABLE);
+        throw new KvError(`the KV store moved to ${reply.message}`, KV_UNAVAILABLE);
       }
       if (reply.code === KV_UNAVAILABLE) {
         const now = nowMs();
@@ -1636,7 +1736,7 @@ export class Client implements AsyncDisposable {
           wait = Math.min(wait * 2, 500);
           continue;
         }
-        throw new KvError(`the key-value moved to ${reply.message}`, KV_UNAVAILABLE);
+        throw new KvError(`the KV store moved to ${reply.message}`, KV_UNAVAILABLE);
       }
       if (reply.code === KV_UNAVAILABLE) {
         const now = nowMs();
@@ -1658,9 +1758,9 @@ export class Client implements AsyncDisposable {
     return new QueueHandle(this, name);
   }
 
-  /** Open a named consumer handle on `queue`. */
+  /** @deprecated Use `queue(name).consumer(…)`. */
   consumer(queue: string, name: string): Consumer {
-    return new Consumer(this, queue, name);
+    return this.queue(queue).consumer(name);
   }
 
   /**
@@ -1965,6 +2065,11 @@ export class Client implements AsyncDisposable {
       transaction: (database, fn, opts) => this.runTransaction(database, fn, opts),
       adminRequest: (method, path, body, timeoutMs) =>
         this.adminRequest(method, path, body as Uint8Array | string | object | undefined, timeoutMs),
+      migrations: {
+        up: (database, opts) => runMigrate(this, database, opts),
+        down: (database, opts) => runMigrateDown(this, database, opts),
+        status: (database, opts) => runMigrateStatus(this, database, opts),
+      },
       closed: this.closed,
     };
   }
@@ -2185,7 +2290,7 @@ export class Client implements AsyncDisposable {
   /**
    * Return a lightweight handle bound to a SQL database in this namespace
    * (supports raw `.sql()`, `.sqlStream()`, typed `.query*()`, `.execute()`,
-   * and `.transaction()`).
+   * `.transaction()`, and `.migrate()`).
    *
    * Omit `database` to use the default database configured on
    * `connect({ database })`.
@@ -2225,25 +2330,19 @@ export class Client implements AsyncDisposable {
     );
   }
 
-  /**
-   * Opt-in database migration runner: acquires distributed lock `migrations/<database>`,
-   * verifies write-only SHA-256 history in `_migrations`, and applies pending migrations.
-   */
+  /** @deprecated Use `db(name).migrate(…)`. */
   migrate(database: string, opts: MigrateOptions): Promise<MigrateReport> {
-    return runMigrate(this, database, opts);
+    return this.db(database).migrate(opts);
   }
 
-  /**
-   * Roll back applied migrations in reverse order under distributed lock `migrations/<database>`.
-   * Refuses any destructive `down` by default unless `allowDestructiveDown: true` is passed.
-   */
+  /** @deprecated Use `db(name).migrateDown(…)`. */
   migrateDown(database: string, opts: MigrateDownOptions): Promise<MigrateDownReport> {
-    return runMigrateDown(this, database, opts);
+    return this.db(database).migrateDown(opts);
   }
 
-  /** Inspect applied, pending, modified, and missing migrations for `database`. */
+  /** @deprecated Use `db(name).migrateStatus(…)`. */
   migrateStatus(database: string, opts: MigrateOptions): Promise<MigrationStatus[]> {
-    return runMigrateStatus(this, database, opts);
+    return this.db(database).migrateStatus(opts);
   }
 
   private async sqlOnce(
@@ -2422,6 +2521,20 @@ export class Client implements AsyncDisposable {
   }
 
   /** @internal */
+  async _createSnapshot(catalog: string): Promise<{ id: string; idleTimeoutMs: number }> {
+    const reply = await this.sendSearchOp(catalog, sw.encodeCreateSnapshot(catalog), true, true);
+    if (reply.kind !== 'snapshot') throw new SearchError(500, `unexpected search reply: ${reply.kind}`);
+    return reply;
+  }
+
+  /** @internal */
+  async _closeSnapshot(catalog: string, id: string): Promise<boolean> {
+    const reply = await this.sendSearchOp(catalog, sw.encodeCloseSnapshot(catalog, id), true, true);
+    if (reply.kind !== 'deleted') throw new SearchError(500, `unexpected search reply: ${reply.kind}`);
+    return reply.deleted;
+  }
+
+  /** @internal */
   async _searchCollection<T = Record<string, unknown>>(
     catalog: string,
     collection: string,
@@ -2526,7 +2639,7 @@ export class Client implements AsyncDisposable {
     return all;
   }
 
-  // --- Namespace Resource Management (KVs, Queues, Databases) ---
+  // --- Namespace Resource Management (KV stores, Queues, Databases) ---
 
   /**
    * Raw namespace resource management call (`ADMIN_REQ` / `ADMIN_RESP`) against
@@ -2553,27 +2666,27 @@ export class Client implements AsyncDisposable {
     );
   }
 
-  /** Inspect live outbox backlog, lane delivery metrics, and recent drops for a SQL database. */
+  /** @deprecated Use `db(name).outboxStatus()`. */
   outboxStatus(database: string): Promise<OutboxStatus> {
     return this.db(database).outboxStatus();
   }
 
-  /** Inspect live `CREATE SYNC` status and schema compatibility diagnostics for a SQL database. */
+  /** @deprecated Use `db(name).syncsStatus()`. */
   syncStatus(database: string): Promise<SyncsStatus> {
-    return this.db(database).syncStatus();
+    return this.db(database).syncsStatus();
   }
 
-  /** Alias for `syncStatus(database)`. */
+  /** @deprecated Use `db(name).syncsStatus()`. */
   syncsStatus(database: string): Promise<SyncsStatus> {
-    return this.db(database).syncStatus();
+    return this.db(database).syncsStatus();
   }
 
-  /** Wait until a SQL database's outbox drains through `opts.lsn` (or current LSN). */
+  /** @deprecated Use `db(name).waitOutbox(…)`. */
   waitOutbox(database: string, opts?: WaitOutboxOptions): Promise<WaitOutboxResult> {
     return this.db(database).waitOutbox(opts);
   }
 
-  /** Wait until a named `CREATE SYNC` catches up through `opts.lsn` (or current LSN). */
+  /** @deprecated Use `db(name).waitSync(…)`. */
   waitSync(database: string, sync: string, opts?: WaitSyncOptions): Promise<WaitOutboxResult> {
     return this.db(database).waitSync(sync, opts);
   }
@@ -2716,22 +2829,11 @@ export class Client implements AsyncDisposable {
   }
 
   /**
-   * Declaratively ensure a schedule exists in this namespace (requires namespace `read_write` role): the
-   * cluster publishes to its subject once per tick (interval or cron), from one node. A change starts
-   * its ticks afresh.
+   * Open a handle to schedule `name` in this namespace: create or update it,
+   * inspect it, pause and resume it, run it now, or delete it.
    */
-  async ensureSchedule(name: string, spec: ScheduleSpec): Promise<AppliedSchedule> {
-    const answer = await this.adminRequest('PUT', `/schedules/${pathSegment(name)}`, serializeSchedule(spec));
-    if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
-    return parseAppliedSchedule(answer.json<Record<string, unknown>>());
-  }
-
-  /** Inspect one schedule in this namespace (`null` if it does not exist). */
-  async getSchedule(name: string): Promise<ScheduleInfo | null> {
-    const answer = await this.adminRequest('GET', `/schedules/${pathSegment(name)}`);
-    if (answer.ok) return parseScheduleInfo(answer.json<Record<string, unknown>>());
-    if (answer.status === 404) return null;
-    throw new ResourceError(answer.status, extractAdminError(answer));
+  schedule(name: string): ScheduleHandle {
+    return new ScheduleHandle(this, name);
   }
 
   /** List this namespace's schedules, with their state. */
@@ -2741,65 +2843,76 @@ export class Client implements AsyncDisposable {
     return parseScheduleList(answer.json<Record<string, unknown>>());
   }
 
-  /** Delete a schedule (requires namespace `read_write` role): `false` if it did not exist. */
-  async deleteSchedule(name: string): Promise<boolean> {
-    const answer = await this.adminRequest('DELETE', `/schedules/${pathSegment(name)}`);
-    if (answer.ok) return true;
-    if (answer.status === 404) return false;
-    throw new ResourceError(answer.status, extractAdminError(answer));
+  /** @deprecated Use `schedule(name).ensure(…)`. */
+  ensureSchedule(name: string, spec: ScheduleSpec): Promise<AppliedSchedule> {
+    return this.schedule(name).ensure(spec);
   }
 
-  /** Pause a schedule (requires namespace `read_write` role). */
+  /** @deprecated Use `schedule(name).info()`. */
+  getSchedule(name: string): Promise<ScheduleInfo | null> {
+    return this.schedule(name).info();
+  }
+
+  /** @deprecated Use `schedule(name).delete()`. */
+  deleteSchedule(name: string): Promise<boolean> {
+    return this.schedule(name).delete();
+  }
+
+  /** @deprecated Use `schedule(name).pause()`. */
   pauseSchedule(name: string): Promise<ScheduleInfo> {
-    return this.scheduleAction(name, 'pause');
+    return this.schedule(name).pause();
   }
 
-  /** Resume a paused schedule from its next tick (requires namespace `read_write` role). */
+  /** @deprecated Use `schedule(name).resume()`. */
   resumeSchedule(name: string): Promise<ScheduleInfo> {
-    return this.scheduleAction(name, 'resume');
+    return this.schedule(name).resume();
   }
 
-  /** Publish a schedule's message now, outside its ticks (read-write access). */
+  /** @deprecated Use `schedule(name).run()`. */
   runSchedule(name: string): Promise<ScheduleInfo> {
-    return this.scheduleAction(name, 'run');
-  }
-
-  private async scheduleAction(name: string, action: 'pause' | 'resume' | 'run'): Promise<ScheduleInfo> {
-    const answer = await this.adminRequest('POST', `/schedules/${pathSegment(name)}/${action}`);
-    if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
-    return parseScheduleInfo(answer.json<Record<string, unknown>>());
+    return this.schedule(name).run();
   }
 
   /**
-   * Declaratively ensure a key-value exists in this namespace (requires namespace `admin` role).
+   * Declaratively ensure a KV store exists in this namespace (requires namespace `admin` role).
    * Creates if missing, updates mutable settings (`ttl`, `maxBytes`, `whenFull`, `tolerance`,
-   * `readReplicas`), or returns `{ applied: 'unchanged', kv }`. Throws `ResourceError` (409) if
-   * `tier` differs from the existing key-value. Replication needs no setting: copies follow the
+   * `readReplicas`), or returns `{ applied: 'unchanged', kvStore }`. Throws `ResourceError` (409) if
+   * `tier` differs from the existing KV store. Replication needs no setting: copies follow the
    * eligible nodes.
    */
-  async _ensureKv(name: string, opts?: EnsureKvOptions): Promise<AppliedKv> {
+  async _ensureKv(name: string, opts?: EnsureKvStoreOptions): Promise<AppliedKvStore> {
     const answer = await this.adminRequest('PUT', `/kvs/${pathSegment(name)}`, serializeEnsureKv(opts));
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
     return parseAppliedKv(answer.json<Record<string, unknown>>());
   }
 
-  /** Inspect one key-value in this namespace (`null` if it does not exist). */
-  async getKv(name: string): Promise<KvInfo | null> {
+  /** Inspect one KV store in this namespace (`null` if it does not exist). */
+  async getKvStore(name: string): Promise<KvStoreInfo | null> {
     const answer = await this.adminRequest('GET', `/kvs/${pathSegment(name)}`);
     if (answer.ok) return parseKvInfo(answer.json<Record<string, unknown>>());
     if (answer.status === 404) return null;
     throw new ResourceError(answer.status, extractAdminError(answer));
   }
 
-  /** List all key-values in this namespace. */
-  async listKvs(): Promise<KvInfo[]> {
+  /** @deprecated The older name of `getKvStore`. */
+  getKv(name: string): Promise<KvStoreInfo | null> {
+    return this.getKvStore(name);
+  }
+
+  /** List all KV stores in this namespace. */
+  async listKvStores(): Promise<KvStoreInfo[]> {
     const answer = await this.adminRequest('GET', '/kvs');
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
     return parseKvList(answer.json<Record<string, unknown>>());
   }
 
+  /** @deprecated The older name of `listKvStores`. */
+  listKvs(): Promise<KvStoreInfo[]> {
+    return this.listKvStores();
+  }
+
   /**
-   * Delete a key-value from this namespace (requires namespace `admin` role).
+   * Delete a KV store from this namespace (requires namespace `admin` role).
    * Returns `true` if deleted, or `false` if it did not exist.
    */
   async _deleteKv(name: string): Promise<boolean> {
@@ -3602,6 +3715,15 @@ export class CatalogHandle implements Catalog {
 
   deleteCollection(name: string): Promise<boolean> {
     return this.client._deleteCollection(this.name, name);
+  }
+
+  snapshot<T>(fn: (snap: CatalogSnapshot) => Promise<T>): Promise<T> {
+    return runInSnapshot(
+      this,
+      () => this.client._createSnapshot(this.name),
+      (id) => this.client._closeSnapshot(this.name, id),
+      fn,
+    );
   }
 
   collection<Doc = Record<string, unknown>>(name: string): Collection<Doc>;

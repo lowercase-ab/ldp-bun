@@ -19,7 +19,7 @@ connection string: `bunx ldp-bun skill export`, or `ldp_client::skill::export_fr
 
 ## Two kinds of commands
 
-| | Data commands (`pub sub req kv queue sql collection lock`) | Admin commands (`ldp admin …`) |
+| | Data commands (`pub sub req kv-store queue sql collection lock`) | Admin commands (`ldp admin …`) |
 | --- | --- | --- |
 | Talks to | the binary port (7423) | the admin HTTP port (7421) |
 | Address | `--seeds 'host:7423[,host2:7423]?pin=…'` (`-s`) / `LDP_SEEDS` (default `127.0.0.1:7423`, and on a server the pin comes from its data directory) | `--admin http://host:7421` / `LDP_ADMIN` (default `http://127.0.0.1:7421`) |
@@ -52,15 +52,15 @@ Ask the user before creating or deleting anything on a shared cluster.
 ```bash
 ldp admin status                                              # cluster, nodes, warnings, namespaces, events
 ldp admin ns create shop --description "web shop"
-ldp admin ns show shop                                        # databases, key-values, queues, locks, tokens, users
+ldp admin ns show shop                                        # databases, KV stores, queues, locks, tokens, users
 ldp admin token create orders_service -g shop=rw --raw        # prints only the ldp_… secret; roles: ro, rw, admin
 ldp admin token access orders_service -g shop=rw -g reports=ro  # replace grants
 ldp admin token revoke orders_service
 
-ldp admin kv create users -n shop --publish-to kv.users       # durable, 3 copies; publishes updates to kv.users.<op>
-ldp admin kv create sessions -n shop --tier memory --ttl 15m --max-size-mib 256 --when-full evict   # a cache
-ldp admin kv publish users kv.users -n shop                   # set subject prefix (or `--clear` to stop publishing)
-ldp admin kv list -n shop
+ldp admin kv-store create users -n shop --publish-to kv.users       # durable, 3 copies; publishes updates to kv.users.<op>
+ldp admin kv-store create sessions -n shop --tier memory --ttl 15m --max-size-mib 256 --when-full evict   # a cache
+ldp admin kv-store publish users kv.users -n shop                   # set subject prefix (or `--clear` to stop publishing)
+ldp admin kv-store list -n shop
 
 ldp admin queue create order_events -n shop -s 'orders.>'     # collects these subjects; repeat -s for more
 ldp admin queue create mail_jobs -n shop -s 'jobs.mail.>' --max-age 72h --ack-wait 1m
@@ -112,7 +112,7 @@ ldp admin logs sampling 2.5                                   # set live root-tr
 
 Nothing needs a replica count. Replication flags exist for when the default
 (survive 1 node failure) is not what you want: `--tolerance 1|2` and
-`--read-replicas N|all` on create, `ldp admin kv|queue|db|catalog replication NAME`,
+`--read-replicas N|all` on create, `ldp admin kv-store|queue|db|catalog replication NAME`,
 and namespace defaults with `ldp admin ns defaults NS --component kv|queue|db|search`.
 Only values the eligible nodes can hold are accepted; see `ldp admin <thing> --help`.
 
@@ -129,13 +129,13 @@ ldp req prices.get apples --timeout 2s
 # Queues
 ldp queue mail_jobs --consumer mail_workers                           # print and ack; --no-ack, --count N, --new, --sync
 
-# Key-values
-ldp kv users put users/42 '{"name":"Ada"}' -H content-type=application/json   # prints the version
-ldp kv users put users/42 '…' --expect 7                              # compare-and-set (0: create-only); --ttl, --sync
-ldp kv users get users/42 [--stale] [--headers]
-ldp kv users scan --start users/ --end users0 --limit 50 [--stale]
-ldp kv users del users/42
-ldp kv users batch users/u2=bob users_by_email/bob@example.com=u2 --create   # atomic
+# KV stores
+ldp kv-store users put users/42 '{"name":"Ada"}' -H content-type=application/json   # prints the version
+ldp kv-store users put users/42 '…' --expect 7                              # compare-and-set (0: create-only); --ttl, --sync
+ldp kv-store users get users/42 [--stale] [--headers]
+ldp kv-store users scan --start users/ --end users0 --limit 50 [--stale]
+ldp kv-store users del users/42
+ldp kv-store users batch users/users/u2=bob users/by_email/bob@example.com=u2 --create   # atomic
 ldp sub 'kv.users.*' --headers                                        # follow KV updates when publish_to = kv.users
 
 # SQL
@@ -201,7 +201,7 @@ docker run --rm -p 7422:7422 -p 7423:7423 ghcr.io/lowercase-ab/ldp:latest simula
 curl -s localhost:7422/_sim/status   # connectionString, pin (token: ldp_sim_localdevtoken unless --token)
 ```
 
-The simulator also serves the web UI on its HTTP port (`http://localhost:7422/`, `uiUrl` in the readiness JSON): SQL editor, key-values, queues, search, schedules. No sign-in; the browser acts as an admin of every namespace.
+The simulator also serves the web UI on its HTTP port (`http://localhost:7422/`, `uiUrl` in the readiness JSON): SQL editor, KV stores, queues, search, schedules. No sign-in; the browser acts as an admin of every namespace.
 
 The readiness JSON (and `GET /_sim/status`) has `connection_string`: the
 client address with `?pin=`, as for a cluster; connect with that.
@@ -209,7 +209,7 @@ client address with `?pin=`, as for a cluster; connect with that.
 Control endpoints on the simulator's HTTP port (absent from `ldp serve`):
 - `GET /_sim/status`, `POST /_sim/reset` (`{"disconnect": false}`)
 - `GET /_sim/clock`, `POST /_sim/clock/advance` (`{"ms": 60000}`), `POST /_sim/clock/set` (`{"unixMs": ...}`), `POST /_sim/clock/freeze`, `POST /_sim/clock/unfreeze`
-- `POST /_sim/namespaces/{ns}/kvs/{name}/evict` (`{"keys": [...] | "prefix": "..." | "all": true, "emitEvents": false}`), `.../full` (`{"full": true}`), `.../stale_lag` (`{"enabled": true}`)
+- `POST /_sim/namespaces/{ns}/kv-stores/{name}/evict` (`{"keys": [...] | "prefix": "..." | "all": true, "emitEvents": false}`), `.../full` (`{"full": true}`), `.../stale_lag` (`{"enabled": true}`)
 - `POST /_sim/namespaces/{ns}/databases/{db}/stale_lag` (`{"enabled": true}`), `POST /_sim/namespaces/{ns}/outbox/pause`, `POST /_sim/namespaces/{ns}/outbox/flush`
 - `GET|POST|DELETE /_sim/faults`, `DELETE /_sim/faults/{id}` (`component`, `op`, `target`, `kind`: `conflict|unavailable|unknown|full|timeout|rate_limited|permission|not_found|internal|disconnect|delay`, `remaining`)
 - `POST /_sim/tokens`, `DELETE /_sim/tokens/{token}`, `POST /_sim/disconnect`

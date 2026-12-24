@@ -96,15 +96,15 @@ create table orders (
 create index orders_customer_id_created_at_idx on orders (customer_id, created_at);
 ```
 
-## Sending rows to subjects, key-values and search
+## Sending rows to subjects, KV stores and search
 
 After commit (never on rollback), at least once, in commit order:
 
 ```sql
 select id, status, total from orders where id = $1 into subject 'orders.' || id || '.status';
-select id, name, email from users into kv users_by_email key email ttl interval '1 day';
+select id, name, email from users into kv store users_by_email key email ttl interval '1 day';
 select id, title, year from books into collection library.books;  -- <catalog>.<collection>; id column is the document id
-delete from kv users_by_email where key = $1;
+delete from kv store users_by_email where key = $1;
 delete from collection library.books where id = $1;
 delete from collection library.books where id = any($1::text[]);  -- several ids; also id in (…)
 delete from collection cms.page_docs where "pageId" = $1 and lang <> 'sv';  -- every match of a search filter
@@ -132,7 +132,7 @@ delayed messages can be replaced in place or cancelled atomically via
 A subject is at most 255 bytes, a message at most `--max-payload`, and a
 collection's document nests at most 127 levels.
 Each row goes as a JSON object of its columns (or a lone `json` column as
-is). The key-value or catalog must exist. Subject messages carry headers
+is). The KV store or catalog must exist. Subject messages carry headers
 `ldp-op` and `ldp-lsn` and a message id, so a queue collecting the subject
 keeps each once.
 
@@ -141,7 +141,7 @@ statement, `new` / `old` usable in FROM):
 
 ```sql
 create trigger users_read_model after insert or update on users
-  select id, name, email from new into kv users_by_email key email;
+  select id, name, email from new into kv store users_by_email key email;
 
 create trigger order_status after update of status on orders
   when (old.status <> new.status)
@@ -154,7 +154,7 @@ create trigger books_search_gone after delete on books
   delete from collection library.books where id = old.id;
 ```
 
-**Syncs** keep a collection (or a key-value: `into kv k key <expr> [ttl
+**Syncs** keep a collection (or a KV store: `into kv store k key <expr> [ttl
 <expr>]`) equal to a query, for documents built from
 several tables. Prefer one over triggers whenever a document reads more
 than its own row: write the query once, for one row of the root table (the
@@ -174,7 +174,7 @@ create sync pages_search into collection cms.pages
                join tag_translations tt on tt.tag_name = tag and tt.language = t.language)
   from p join page_translations t on t.page_id = p.id;
 
-create sync user_summaries into kv user_summaries key 'users/' || id  -- read models too
+create sync user_summaries into kv store user_summaries key 'users/' || id  -- read models too
   for each users u
   as select u.id, u.name, (select count(*) from orders o where o.user_id = u.id) as orders from u;
 
@@ -220,7 +220,7 @@ create sync order_docs into collection crm.orders
      from o join @users.profiles u on u.id = o.user_id;
 ```
 
-- **Cross-database syncs** still write only into a collection or key-value,
+- **Cross-database syncs** still write only into a collection or KV store,
   never a table (copy rows with `insert … select … from @other.table`). The sync
   lives in its home database with its root table and may read sibling tables
   with `@db.`; changes there rebuild its documents asynchronously.
@@ -234,7 +234,7 @@ create sync order_docs into collection crm.orders
 ## The cluster's own views
 
 Namespace `_system`, database `cluster` (read only): `nodes`, `users`,
-`tokens`, `grants`, `namespaces`, `kvs`, `queues`, `databases`, `shards`,
+`tokens`, `grants`, `namespaces`, `kv_stores`, `queues`, `databases`, `shards`,
 `catalogs`, `join_tokens`, `events`, `cluster`, `active_sessions`
 (live in-flight operations and wait events on this node), and `wait_history`
 (recent sampled AAS wait-event history on this node).
@@ -254,7 +254,7 @@ migrations/
 ```
 
 - Every migration is a paired `<id>.up.sql` **and** `<id>.down.sql`. Keep
-  non-SQL resources (KVs, queues, catalogs, collections) in declarative
+  non-SQL resources (KV stores, queues, catalogs, collections) in declarative
   `admin().provision` / `ensureCollection` startup code rather than migrations so database restores converge.
 - Subfolders are allowed and walked recursively (`migrations/2025/…`,
   `migrations/archive/…`): only file names count, so moving a migration

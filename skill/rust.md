@@ -47,7 +47,7 @@ let client = Client::connect(opts).await?;
 client
     .setup(
         Setup::new()
-            .kv("sessions")
+            .kv_store("sessions")
             .queue("mail_jobs")
             .migrations_dir("main", "./migrations"),
     )
@@ -66,7 +66,7 @@ publish with a read-only token).
 `Error` variants: `Refused`, `RateLimited`, `IncompatibleVersion`, `Unreachable`,
 `Disconnected`, `Closed`, `Invalid`, `Conflict` (expected version, `max_writers`,
 or consumer `filter` mismatch), `Unavailable`, `Unknown` (a write's outcome is
-unknown), `NotFound`, `Full` (key-value or lock session limit), `Timeout`,
+unknown), `NotFound`, `Full` (KV store or lock session limit), `Timeout`,
 `NoResponders` (no subscriber or collecting queue on `request`).
 
 ## Subjects: pub/sub and request/reply
@@ -112,7 +112,7 @@ client.publish_stored_sync("jobs.mail", "critical", None).await?;   // + fdatasy
 
 // Optional .filter("jobs.mail.eu.>") binds a wildcard filter to this consumer name (fixed on creation;
 // a mismatched filter returns Error::Conflict). .from_new() skips existing messages on first create.
-let mut workers = client.consumer("jobs", "mail_workers").filter("jobs.mail.>").batch(64);
+let mut workers = client.queue("jobs").consumer("mail_workers").filter("jobs.mail.>").batch(64);
 loop {
     match workers.next().await? {           // or workers.poll(Duration::from_secs(5)).await? → Option<Delivery>
         Delivery::Message(m) => {           // m.seq, m.subject, m.payload, m.text()?, m.json::<T>()?, m.headers, m.deliveries, m.reply
@@ -143,13 +143,13 @@ client.queue("jobs").set_controls("mail_workers", &QueueControls {
     rate_limit: Some(Some(RateLimit { max: 50, per_ms: 1000, burst: Some(100) })),
     max_in_flight: Some(Some(32)),
 }).await?;
-client.queue("jobs").delete_consumer("old_workers").await?; // idempotent
+client.queue("jobs").consumer("old_workers").delete().await?; // idempotent
 ```
 
-## Key-values
+## KV stores
 
 ```rust
-let users = client.kv("users");                                  // must exist (admin creates it)
+let users = client.kv_store("users");                                  // must exist (admin creates it)
 let v = users.put("users/42", r#"{"name":"Ada"}"#).await?;       // → version (u64)
 users.put_if("users/42", "…", v).await?;                         // compare-and-set; 0 = create-only; Err(Error::Conflict)
 users.put_for("sessions/abc", "tok", Duration::from_secs(900), None).await?; // own TTL (ZERO = never), optional expect
@@ -166,29 +166,28 @@ users.delete_prefix("users/").await?;                            // non-empty pr
 let cnt = users.incr("hits/home", 1).await?;                     // atomic UTF-8 i64 counter → IncrResult { value, version }
 users.decr_with("quota/u1", 5, Some(Duration::from_secs(120))).await?;                // also incr_with, incr_sync, decr, decr_sync
 
-use ldp_client::BatchItem;
-use bytes::Bytes;
-client.kv_batch(vec![                                            // all or nothing (same tier + replica count); kv_batch_sync
-    BatchItem { kv: "users".into(), key: Bytes::from("users/43"), value: Some(Bytes::from("carol")), expect: Some(0), ..Default::default() },
-    BatchItem { kv: "users".into(), key: Bytes::from("users/41"), value: None, ..Default::default() }, // delete
+use ldp_client::KvWrite;
+users.batch([                                                    // all or nothing (same tier + replica count); batch_sync
+    KvWrite::put("users/43", "carol").expect(0),
+    KvWrite::delete("users/41"),
 ]).await?;
 ```
 
 ### Publishing updates to subjects
 
-Configure `publish_to` on a key-value (via `KvSpec::new().publish_to("kv.products")`, the web UI, or `ldp admin kv publish`) to emit every `put`, `delete`, `expire`, and `evict` to `<prefix>.<op>` through the KV shard outbox. The payload is the raw value bytes on `put` (empty on removals), and headers carry `ldp-kv`, `ldp-key` (or `ldp-key-base64`), `ldp-op`, `ldp-version`, and `ldp-time`. Subscribe live or collect durably in a normal queue:
+Configure `publish_to` on a KV store (via `KvStoreSpec::new().publish_to("kv.products")`, the web UI, or `ldp admin kv-store publish`) to emit every `put`, `delete`, `expire`, and `evict` to `<prefix>.<op>` through the KV shard outbox. The payload is the raw value bytes on `put` (empty on removals), and headers carry `ldp-kv`, `ldp-key` (or `ldp-key-base64`), `ldp-op`, `ldp-version`, and `ldp-time`. Subscribe live or collect durably in a normal queue:
 
 ```rust
-use ldp_client::{KvEvent, KvSpec, Provision, QueueSpec};
+use ldp_client::{KvEvent, KvStoreSpec, Provision, QueueSpec};
 
-// Bootstrap step with the admin token: the key-value publishes, a queue collects.
+// Bootstrap step with the admin token: the KV store publishes, a queue collects.
 admin.admin().provision(
     Provision::new()
-        .kv("products", KvSpec::new().publish_to("kv.products"))
+        .kv_store("products", KvStoreSpec::new().publish_to("kv.products"))
         .queue("product_events", QueueSpec::new(["kv.products.*"])),
 ).await?;
 
-let mut consumer = client.consumer("product_events", "search_indexer");
+let mut consumer = client.queue("product_events").consumer("search_indexer");
 loop {
     match consumer.next().await? {
         Delivery::Message(m) => {
@@ -345,7 +344,7 @@ client.migrator("main", MGMT_MIGRATIONS).scope("management").up().await?;
 
 ## Provisioning containers (explicit admin bootstrap only)
 
-Keep durable container provisioning (KVs, queues, databases, search catalogs)
+Keep durable container provisioning (KV stores, queues, databases, search catalogs)
 strictly separate from normal application runtime code. Define a shared
 `Provision` manifest once, run it in an explicit bootstrap command or deploy
 hook using `Client::connect_admin_from_env()` (reads `LDP_ADMIN_TOKEN`, never
@@ -355,7 +354,7 @@ pass the same manifest to `Setup::from_provision(&containers())` on your
 
 ```rust
 use ldp_client::{
-    CatalogSpec, Client, DatabaseSpec, KvSpec, Provision, QueueSpec, ReadReplicas, Setup, WhenFull,
+    CatalogSpec, Client, DatabaseSpec, KvStoreSpec, Provision, QueueSpec, ReadReplicas, Setup, WhenFull,
 };
 
 // Shared container manifest (single source of truth):
@@ -363,7 +362,7 @@ pub fn containers() -> Provision {
     Provision::new()
         .database("main", DatabaseSpec::new().tolerance(2).read_replicas(ReadReplicas::All)) // .backup(false) opts out
         .catalog("storefront", CatalogSpec::new().read_replicas(ReadReplicas::All))
-        .kv("sessions", KvSpec::new().memory().ttl(Duration::from_secs(900)).when_full(WhenFull::Evict))
+        .kv_store("sessions", KvStoreSpec::new().memory().ttl(Duration::from_secs(900)).when_full(WhenFull::Evict))
         .queue(
             "mail_jobs",
             QueueSpec::new(["jobs.mail.>"]).ack_wait(Duration::from_secs(60)).max_deliveries(5).dead_letter_subject("dlq.mail"),
@@ -381,12 +380,12 @@ let client = Client::connect_from_env().await?;
 client.setup(Setup::from_provision(&containers()).migrations("main", MIGRATIONS)).await?;
 
 // Any role (read_only+): inspect single containers or list all
-let db_info = client.get_database("main").await?; // Option<DatabaseInfo> (also get_kv, get_queue, get_catalog, get_schedule)
-let kvs = client.list_kvs().await?;
+let db_info = client.get_database("main").await?; // Option<DatabaseInfo> (also get_kv_store, get_queue, get_catalog)
+let kvs = client.list_kv_stores().await?;
 let queues = client.list_queues().await?;
 let dbs = client.list_databases().await?; // each DatabaseInfo carries `backup: bool`
 let catalogs = client.list_catalogs().await?;
-let deleted: bool = admin_client.admin().delete_kv("sessions").await?; // false if already absent
+let deleted: bool = admin_client.admin().delete_kv_store("sessions").await?; // false if already absent
 let cat_deleted: bool = admin_client.admin().delete_catalog("storefront").await?;
 ```
 
@@ -452,6 +451,17 @@ let mine = products.search(&SearchQuery::new().q(user_text).query_by(["title"]).
 let batch = client.multi_search(vec![
     MultiSearchItem { namespace: None, catalog: "storefront".into(), collection: "products".into(), query: q },
 ]).await?;
+
+// Read a whole collection of any size, as it is now: page by id in a snapshot until a page is empty
+let snap = client.catalog("storefront").snapshot().await?;
+let mut last = String::new();
+loop {
+    let page = snap.search("products",
+        &SearchQuery::new().filter("id > $1").param(last.as_str()).sort(["id"]).limit(5000)).await?;
+    let Some(tail) = page.hits.last() else { break };
+    last = serde_json::from_slice::<serde_json::Value>(&tail.document)?["id"].as_str().unwrap_or_default().into();
+}
+snap.close().await?;
 ```
 
 Schema types, `where` grammar, correlated nested `json[]`, intra-catalog joins,
@@ -473,15 +483,15 @@ client.publish_after("jobs.retry", Duration::from_secs(30), "x").await?;
 client.cancel_delayed("reminder_7").await?;   // true if it was waiting
 
 // Read-write token. Fires once per tick across the cluster (headers ldp-tick, ldp-schedule)
-client.ensure_schedule("cleanup", ScheduleSpec::every("jobs.cleanup", Duration::from_secs(300))
+client.schedule("cleanup").ensure(ScheduleSpec::every("jobs.cleanup", Duration::from_secs(300))
     .payload(r#"{"job":"cleanup"}"#).header("content-type", "application/json")).await?;
-client.ensure_schedule("report", ScheduleSpec::cron("reports.daily", "0 6 * * mon-fri")
+client.schedule("report").ensure(ScheduleSpec::cron("reports.daily", "0 6 * * mon-fri")
     .timezone("Europe/Stockholm").missed(Missed::Latest)).await?;
-client.get_schedule("cleanup").await?; // Option<ScheduleInfo>
+client.schedule("cleanup").info().await?; // Option<ScheduleInfo>
 client.list_schedules().await?;        // next_at, fired, missed_ticks, last_fired_at, created_at, last_error
-client.pause_schedule("cleanup").await?; client.resume_schedule("cleanup").await?;
-client.run_schedule("cleanup").await?; // publish now
-client.delete_schedule("cleanup").await?;
+client.schedule("cleanup").pause().await?; client.schedule("cleanup").resume().await?;
+client.schedule("cleanup").run().await?; // publish now
+client.schedule("cleanup").delete().await?;
 ```
 
 ## Locks
@@ -709,6 +719,6 @@ sim.reset(false).await?;                            // <1ms clean slate + re-app
 let iso = sim.isolated_namespace("orders", Some(containers()), None).await?;
 ```
 
-`sim.ui_url()` is the web UI on the simulator's HTTP port (no sign-in): print it to look at and change the data by hand (SQL editor, key-values, queues, search).
+`sim.ui_url()` is the web UI on the simulator's HTTP port (no sign-in): print it to look at and change the data by hand (SQL editor, KV stores, queues, search).
 
 Inside the `ldp` workspace itself, `ldp::sim::Simulator` is also available in-process.

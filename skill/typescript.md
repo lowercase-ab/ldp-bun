@@ -6,7 +6,7 @@ with `X25519MLKEM768`, requiring OpenSSL 3.5 or newer — Node 22.17+ / Node 24+
 for Node and other non-Bun runtimes. **On Bun, use [bun.md]({{base}}/bun.md)
 instead**: same package, more features.
 
-It covers subjects, queues, key-values (including `publishTo` and `parseKvEvent`), raw SQL, search and locks. It does
+It covers subjects, queues, KV stores (including `publishTo` and `parseKvEvent`), raw SQL, search and locks. It does
 **not** have: typed `query*()` helpers, a
 `transaction()` helper, migrations, or async-iterator subscriptions.
 
@@ -68,7 +68,7 @@ const { queues } = await client.publishStored('jobs.mail', '{"orderId":77}', {
   sync: false,
 });
 
-const workers = client.consumer('jobs', 'mail_workers').filter('jobs.mail.>').batch(64); // .fromNew()
+const workers = client.queue('jobs').consumer('mail_workers').filter('jobs.mail.>').batch(64); // .fromNew()
 for (;;) {
   const d = await workers.poll(5000);              // null on timeout
   if (!d) continue;
@@ -88,13 +88,13 @@ const { messages } = await dlq.peek({ limit: 50 });     // also dlq.get(seq), dl
 for (const m of messages) parseDeadLetterHeaders(m.headers);
 await dlq.requeue({ seqs: messages.map((m) => m.seq), delete: true }); // or dlq.requeueAll(...)
 await client.queue('jobs').setControls('mail_workers', { rateLimit: { max: 50, perMs: 1000 }, maxInFlight: 32 });
-await client.queue('jobs').deleteConsumer('old_workers');
+await client.queue('jobs').consumer('old_workers').delete();
 ```
 
-## Key-values
+## KV stores
 
 ```ts
-const users = client.kv('users');
+const users = client.kvStore('users');
 const v = await users.put('users/42', '{"name":"Ada"}', { headers: { 'content-type': 'application/json' }, ttlSecs: 3600 });
 await users.put('users/42', '{"name":"Ada L"}', { expect: v });       // CAS; 0n = create-only
 const e = await users.get('users/42');           // { version, time: Date, headers, value, text(), json() } | null
@@ -103,9 +103,9 @@ const page = await users.scan({ start: 'users/', end: 'users0', limit: 100 });  
 await users.scanStale({ start: 'users/' });
 await users.delete('users/42', { expect: v, sync: true });
 const { value: hits } = await users.incr('hits/home', 1, { ttlSecs: 120 }); // atomic UTF-8 i64 counter (also decr)
-await client.kvBatch([
-  { kv: 'users', key: 'users/43', value: 'carol', expect: 0n },
-  { kv: 'users', key: 'users/41', value: null },   // delete
+await users.batch([
+  { key: 'users/43', value: 'carol', expect: 0n },
+  { key: 'users/41', value: null },   // delete
 ], { sync: true });
 ```
 
@@ -114,39 +114,39 @@ Every error extends `LdpError` and carries `kind` (`'invalid' | 'conflict' | 'no
 ## SQL
 
 ```ts
-const { results } = await client.sql('main', 'select name, price from items where id = $1', [7]);
+const { results } = await client.db('main').sql('select name, price from items where id = $1', [7]);
 for (const [name, price] of results[0].rows) console.log(name, price);   // also .columns, .tag, .rowsAffected
 
-const ins = await client.sql('main', 'insert into items (name) values ($1)', ['shoe']);
-await client.sql('main', 'select count(*) from items', [], { stale: true, minLsn: ins.lsn });
+const ins = await client.db('main').sql('insert into items (name) values ($1)', ['shoe']);
+await client.db('main').sql('select count(*) from items', [], { stale: true, minLsn: ins.lsn });
 
 // SQL put together at run time: each ${value} is sent as a parameter (also bind.and / bind.or / bind.ident).
 import { bind } from 'ldp';
-await client.sql('main', bind`select id from items where name = ${name}`);
+await client.db('main').sql(bind`select id from items where name = ${name}`);
 
 // Transactions across requests (serializable). On SqlError with .retry (40001), run it all again.
-const { session } = await client.sql('main', 'begin');
+const { session } = await client.db('main').sql('begin');
 try {
-  await client.sql('main', 'update items set price = $1 where id = $2', ['4.50', 7], { session });
-  await client.sql('main', 'commit', [], { session });
+  await client.db('main').sql('update items set price = $1 where id = $2', ['4.50', 7], { session });
+  await client.db('main').sql('commit', [], { session });
 } catch (e) {
-  await client.sql('main', 'rollback', [], { session }).catch(() => {});
+  await client.db('main').sql('rollback', [], { session }).catch(() => {});
   throw e;
 }
 
 // Cross-database read-only SQL across sibling databases in this namespace (@db.table):
-await client.sql('orders', 'select o.id, u.name from orders o join @users.profiles u on u.id = o.user_id', [], { stale: true });
+await client.db('orders').sql('select o.id, u.name from orders o join @users.profiles u on u.id = o.user_id', [], { stale: true });
 
 // Large results: sql() transparently reassembles chunked responses (> 4 MiB).
 // Use sqlStream() / sqlStreamStale() for incremental ~512 KiB row batches (break / .cancel() sends SQL_CANCEL):
-for await (const batch of client.sqlStream('main', 'select id, body from big')) {
+for await (const batch of client.db('main').sqlStream('select id, body from big')) {
   for (const row of batch.rows) { /* ... */ }
 }
 
-const outbox = await client.outboxStatus('main');
-const syncs = await client.syncStatus('main'); // alias: syncsStatus('main')
-await client.waitOutbox('main', { lsn: outbox.lsn, follow: true, timeoutMs: 5000 });
-await client.waitSync('main', 'products_sync', { lsn: outbox.lsn, follow: true });
+const outbox = await client.db('main').outboxStatus();
+const syncs = await client.db('main').syncsStatus();
+await client.db('main').waitOutbox({ lsn: outbox.lsn, follow: true, timeoutMs: 5000 });
+await client.db('main').waitSync('products_sync', { lsn: outbox.lsn, follow: true });
 ```
 
 Parameters and values map as in [bun.md]({{base}}/bun.md#sql). `SqlError`
@@ -185,6 +185,10 @@ await products.search({ where: bind.and(bind`tenantId = ${tenantId}`, max !== un
 await products.delete('2');
 await products.deleteWhere({ where: 'price = 0' });
 const batch = await client.multiSearch([{ catalog: 'storefront', collection: 'products', q: 'shoe', queryBy: ['title'] }]);
+// Read a whole collection of any size, as it is now: page by id in a snapshot until a page is empty (see search.md).
+await storefront.snapshot(async (snap) => {
+  const first = await snap.collection('products').search({ where: 'id > $1', params: [''], sort: ['id'], limit: 5000 });
+});
 const cols = await storefront.listCollections();
 const info = await storefront.getCollection('products');
 await storefront.deleteCollection('products');
@@ -204,20 +208,20 @@ const activeLocks = await client.listLocks('actors/shard/'); // works with read_
 // Delayed messages and schedules (see bun.md: same API)
 const { at, replaced } = await client.publishDelayed('reminders.send', '{"user":7}', { delayMs: 900_000, msgId: 'reminder_7' }); // at: Date
 await client.cancelDelayed('reminder_7');
-await client.ensureSchedule('cleanup', { subject: 'jobs.cleanup', everyMs: 300_000 });
+await client.schedule('cleanup').ensure({ subject: 'jobs.cleanup', everyMs: 300_000 });
 
 // Namespace resources: admin().provision / admin().delete* need an admin token,
 // list* works with any role. provision is idempotent (created | updated | unchanged).
 await adminClient.admin().provision({
   databases: { main: {} }, // 3 copies by default; { tolerance: 2 } for 5, { backup: false } to opt out of continuous backups
   catalogs: ['storefront'],
-  kvs: { sessions: { tier: 'memory', ttlSecs: 900, whenFull: 'evict' } },
+  kvStores: { sessions: { tier: 'memory', ttlSecs: 900, whenFull: 'evict' } },
   queues: { mail_jobs: { subjects: ['jobs.mail.>'], ackWaitSecs: 60, maxDeliveries: 5, deadLetterSubject: 'dlq.mail' } },
 });
 const [kvs, queues, dbs, catalogs] = await Promise.all([
-  client.listKvs(), client.listQueues(), client.listDatabases(), client.listCatalogs(),
+  client.listKvStores(), client.listQueues(), client.listDatabases(), client.listCatalogs(),
 ]); // DatabaseInfo includes `backup: boolean`
-await adminClient.admin().deleteKv('sessions'); // true if deleted, false if absent
+await adminClient.admin().deleteKvStore('sessions'); // true if deleted, false if absent
 ```
 
 `FieldSpec.type` is a typed union (`text`, `keyword`, `int`, `float`, `bool`,

@@ -41,6 +41,8 @@ export const OP_IMPORT_DOCS = 10;
 export const OP_SEARCH = 11;
 export const OP_MULTI_SEARCH = 12;
 export const OP_DIFF_SCHEMA = 13;
+export const OP_CREATE_SNAPSHOT = 14;
+export const OP_CLOSE_SNAPSHOT = 15;
 
 // --- Reply tags ---
 export const REPLY_ERROR = 0;
@@ -54,6 +56,7 @@ export const REPLY_IMPORT_RESULT = 7;
 export const REPLY_SEARCH_RESULT = 8;
 export const REPLY_MULTI_SEARCH_RESULT = 9;
 export const REPLY_SCHEMA_DIFF = 10;
+export const REPLY_SNAPSHOT = 11;
 
 export { SEARCH_CHUNK_FINAL };
 
@@ -508,6 +511,7 @@ function putSearchQuery(w: Writer, query: SearchQuery): void {
   if (q.limit !== undefined) flags |= 1 << 10;
   if (q.offset !== undefined) flags |= 1 << 11;
   if (q.link && q.link.length > 0) flags |= 1 << 12;
+  if (q.snapshot !== undefined) flags |= 1 << 13;
   w.u16(flags);
 
   if (q.q !== undefined) w.vstr(q.q);
@@ -582,6 +586,7 @@ function putSearchQuery(w: Writer, query: SearchQuery): void {
       w.vstrs(l.fields);
     }
   }
+  if (q.snapshot !== undefined) w.vstr(q.snapshot);
 }
 
 function getSearchResult<T = Record<string, unknown>>(r: Reader): SearchResult<T> {
@@ -859,6 +864,21 @@ export function encodeDiffSchema(catalog: string, name: string, spec: Collection
   return w.finish();
 }
 
+export function encodeCreateSnapshot(catalog: string): Uint8Array {
+  const w = new Writer(64);
+  w.u8(OP_CREATE_SNAPSHOT);
+  w.vstr(catalog);
+  return w.finish();
+}
+
+export function encodeCloseSnapshot(catalog: string, snapshot: string): Uint8Array {
+  const w = new Writer(128);
+  w.u8(OP_CLOSE_SNAPSHOT);
+  w.vstr(catalog);
+  w.vstr(snapshot);
+  return w.finish();
+}
+
 // --- Reply Decoder ---
 
 export type DecodedSearchReply =
@@ -872,7 +892,8 @@ export type DecodedSearchReply =
   | { kind: 'import_result'; results: ImportItemResult[] }
   | { kind: 'search_result'; result: SearchResult<any> }
   | { kind: 'multi_search_result'; results: ({ ok: true; result: SearchResult<any> } | { ok: false; error: SearchWireError })[] }
-  | { kind: 'schemaDiff'; diff: SchemaDiff };
+  | { kind: 'schemaDiff'; diff: SchemaDiff }
+  | { kind: 'snapshot'; id: string; idleTimeoutMs: number };
 
 export function decodeSearchReply(buf: Uint8Array): DecodedSearchReply {
   const r = new Reader(buf);
@@ -953,6 +974,8 @@ export function decodeSearchReply(buf: Uint8Array): DecodedSearchReply {
         diff: { exists, inSync, schemaVersion, added, removed, changed, unchanged, reindexRequired },
       };
     }
+    case REPLY_SNAPSHOT:
+      return { kind: 'snapshot', id: r.vstr(), idleTimeoutMs: r.u32() };
     default:
       throw new Error(`unknown search reply tag ${tag}`);
   }

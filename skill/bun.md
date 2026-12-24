@@ -52,7 +52,7 @@ await using explicit = await connect({
 await client.setup({
   databases: ['main'],
   catalogs: ['storefront'],
-  kvs: ['sessions'],
+  kvStores: ['sessions'],
   queues: ['mail_jobs'],
   migrations: [{ database: 'main', dir: './migrations' }],
   collections: [ProductSchema],                                         // or { catalog: 'storefront', collection: ProductSchema } / { catalog, name, spec }
@@ -68,7 +68,7 @@ export const findUser = (id: number, exec: SqlExecutor = db) =>
 
 One client serves one namespace; connect and run `client.setup(...)` once at
 startup, then share the live `Client` (and handles like `client.db()`,
-`client.kv(...)`, `client.catalog(...)`) across the app. It reconnects and
+`client.kvStore(...)`, `client.catalog(...)`) across the app. It reconnects and
 re-subscribes automatically. Connect errors: `RefusedError` (credentials / no
 access), `RateLimitedError`, `IncompatibleVersionError`, `UnreachableError`.
 
@@ -76,7 +76,7 @@ access), `RateLimitedError`, `IncompatibleVersionError`, `UnreachableError`.
 
 In dev servers that re-evaluate modules on hot reload, stash the connected
 `Client` on `globalThis` once at startup so reloads reuse the same TCP
-connection across **all** surfaces (SQL, KVs, search, queues, locks) without
+connection across **all** surfaces (SQL, KV stores, search, queues, locks) without
 leaking sockets or repeating `await ready()` in handlers:
 
 ```ts
@@ -150,7 +150,7 @@ const { queues, reached } = await client.publishStored('jobs.mail', { orderId: 7
 
 // Optional .filter('jobs.mail.eu.>') binds a wildcard filter to this consumer name (fixed on creation;
 // a mismatched filter throws QueueError with .conflict). .fromNew() skips existing messages on first create.
-const workers = client.consumer('jobs', 'mail_workers').filter('jobs.mail.>').batch(64);
+const workers = client.queue('jobs').consumer('mail_workers').filter('jobs.mail.>').batch(64);
 for await (const d of workers) {          // or: await workers.next() / await workers.poll(5000) (null on timeout)
   if (d.kind === 'missed') { console.warn(`retention dropped ${d.from}..=${d.to}`); continue; }
   const m = d.message;                    // seq, subject, payload, headers, deliveries, reply, text(), json()
@@ -185,16 +185,16 @@ await client.queue('jobs').setControls('mail_workers', {
   rateLimit: { max: 50, perMs: 1000, burst: 100 },
   maxInFlight: 32,
 });                                                                    // pause/resume/rateLimit helpers also exist
-await client.queue('jobs').deleteConsumer('old_workers');              // idempotent
+await client.queue('jobs').consumer('old_workers').delete();              // idempotent
 ```
 
-## Key-values
+## KV stores
 
 ```ts
-const users = client.kv('users');          // must exist (created by an admin)
+const users = client.kvStore('users');          // must exist (created by an admin)
 
 const v = await users.put('users/42', { name: 'Ada' }, {
-  ttlSecs: 3600,          // seconds; 0 = never; omitted = the key-value's default
+  ttlSecs: 3600,          // seconds; 0 = never; omitted = the KV store's default
   // expect: 0n       // create-only; expect: someVersion for compare-and-set
 });                   // → bigint version
 await users.put('users/42', { name: 'Ada Lovelace' }, { expect: v });  // KvError with .conflict if it moved
@@ -213,11 +213,11 @@ await users.deletePrefix('users/');          // non-empty prefix required; use u
 await users.putSync('k', 'v');               // put + fdatasync (also deleteSync)
 const { value: hits } = await users.incr('hits/home', 1, { ttlSecs: 120 }); // atomic UTF-8 i64 counter (also decr, incrSync, decrSync)
 
-// Atomic batch: all or nothing, within one key-value (keep an index under a prefix).
-await client.kvBatch([
-  { kv: 'users', key: 'users/43', value: 'carol', expect: 0n },
-  { kv: 'users', key: 'by_email/carol@example.com', value: '43', expect: 0n },
-  { kv: 'users', key: 'users/41', value: null },  // delete
+// Atomic batch: all or nothing, within one KV store (keep an index under a prefix).
+await users.batch([
+  { key: 'users/43', value: 'carol', expect: 0n },
+  { key: 'by_email/carol@example.com', value: '43', expect: 0n },
+  { key: 'users/41', value: null },  // delete
 ], { sync: true });
 ```
 
@@ -226,7 +226,7 @@ limit with `reject`), `.unavailable`, `.unknown` (outcome unknown), `.permission
 
 ### Publishing updates to subjects
 
-Configure `publishTo` on a key-value to emit every `put`, `delete`, `expire`,
+Configure `publishTo` on a KV store to emit every `put`, `delete`, `expire`,
 and `evict` to `<prefix>.<op>` through the KV shard outbox. The payload is the
 raw value bytes on `put` (empty on removals), and headers carry `ldp-kv`,
 `ldp-key` (or `ldp-key-base64`), `ldp-op`, `ldp-version`, and `ldp-time`.
@@ -236,16 +236,16 @@ normal queue:
 ```ts
 import { parseKvEvent } from 'ldp';
 
-// Bootstrap step with the admin token: the key-value publishes, a queue collects.
+// Bootstrap step with the admin token: the KV store publishes, a queue collects.
 await adminClient.admin().provision({
-  kvs: { products: { publishTo: 'kv.products' } },
+  kvStores: { products: { publishTo: 'kv.products' } },
   queues: { product_events: { subjects: ['kv.products.*'] } },
 });
 
-const consumer = client.consumer('product_events', 'search_indexer').batch(64);
+const consumer = client.queue('product_events').consumer('search_indexer').batch(64);
 for await (const ev of consumer) {
   if (ev.kind === 'missed') { await rebuildFromScan(); continue; }
-  const kvEv = parseKvEvent(ev.message); // { kv, key, keyText(), op, version, time }; ev.message.payload/json() is raw value
+  const kvEv = parseKvEvent(ev.message); // { kvStore, key, keyText(), op, version, time }; ev.message.payload/json() is raw value
   if (kvEv) await apply(kvEv, ev.message);
   await consumer.ack([ev.message.seq]);
 }
@@ -404,7 +404,7 @@ Inspect delivery backlog or await outbox/sync catch-up after writes without poll
 
 ```ts
 const outbox = await db.outboxStatus(); // live pending/dropped counts and lane stats
-const syncs = await db.syncStatus();    // CREATE SYNC state, target health, and diagnostics
+const syncs = await db.syncsStatus();    // CREATE SYNC state, target health, and diagnostics
 
 // Wait until outbox / named sync drains through the write's LSN (optional `follow: true`
 // follows downstream subject/queue/sync triggers and search visibility up to 3 hops):
@@ -423,18 +423,18 @@ distributed lock `migrations/<database>`:
 
 ```ts
 // Default scope ('default'):
-const report = await client.migrate('main', { dir: './migrations', lockWaitMs: 30_000 });
-const status = await client.migrateStatus('main', { dir: './migrations' });
-await client.migrateDown('main', { dir: './migrations', steps: 1, allowDestructiveDown: false });
+const report = await client.db('main').migrate({ dir: './migrations', lockWaitMs: 30_000 });
+const status = await client.db('main').migrateStatus({ dir: './migrations' });
+await client.db('main').migrateDown({ dir: './migrations', steps: 1, allowDestructiveDown: false });
 
 // Multiple independent scopes sharing the same database (e.g. 'service' and 'management'):
-await client.migrate('main', { scope: 'service', dir: './migrations/service' });
-await client.migrate('main', { scope: 'management', dir: './migrations/management' });
+await client.db('main').migrate({ scope: 'service', dir: './migrations/service' });
+await client.db('main').migrate({ scope: 'management', dir: './migrations/management' });
 ```
 
 ## Provisioning containers (explicit admin bootstrap only)
 
-Keep durable container provisioning (KVs, queues, databases, search catalogs)
+Keep durable container provisioning (KV stores, queues, databases, search catalogs)
 strictly separate from normal application runtime code. Define a shared
 `ProvisionOptions` manifest once, run it in an explicit bootstrap command or
 deploy hook using `connectAdminFromEnv()` (reads `LDP_ADMIN_TOKEN`, never
@@ -449,7 +449,7 @@ import { connectAdminFromEnv, type ProvisionOptions } from 'ldp';
 export const CONTAINERS = {
   databases: { main: { tolerance: 2, readReplicas: 'all' } }, // pass { backup: false } to opt out of continuous backups
   catalogs: { storefront: { readReplicas: 'all' } },          // or string[] like ['storefront'] for defaults
-  kvs: {
+  kvStores: {
     sessions: { tier: 'memory', ttlSecs: 900, maxBytes: 256 * 1024 * 1024, whenFull: 'evict' },
   },
   queues: {
@@ -464,29 +464,29 @@ export const CONTAINERS = {
 } satisfies ProvisionOptions;
 
 // Explicit bootstrap step (dev / staging / prod deploy — uses LDP_ADMIN_TOKEN):
-// Returns { databases, catalogs, kvs, queues } with applied: 'created' | 'updated' | 'unchanged'.
+// Returns { databases, catalogs, kvStores, queues } with applied: 'created' | 'updated' | 'unchanged'.
 // Conflicting immutable settings (tier, latestPerSubject) throw ResourceError (.conflict).
 await using adminClient = await connectAdminFromEnv({ name: 'shop-bootstrap' });
 const provisioned = await adminClient.admin().provision(CONTAINERS);
 // provision() is the only way to create or change containers (one container: a
 // manifest with one entry); admin() also has deleteDatabase / deleteCatalog /
-// deleteKv / deleteQueue. HttpClient has the same: http.admin().provision(CONTAINERS).
+// deleteKvStore / deleteQueue. HttpClient has the same: http.admin().provision(CONTAINERS).
 
 // Runtime app code (read_write LDP_TOKEN): pass `containers: CONTAINERS` into client.setup(...)
 // to verify every container exists (fails fast if missing; never calls admin APIs).
 
 // Any role (read_only+): inspect single containers or list all
-const db = await client.getDatabase('main'); // DatabaseInfo | null (also getKv, getQueue, getCatalog, getSchedule)
+const db = await client.getDatabase('main'); // DatabaseInfo | null (also getKvStore, getQueue, getCatalog)
 const [kvs, queues, dbs, catalogs] = await Promise.all([
-  client.listKvs(), client.listQueues(), client.listDatabases(), client.listCatalogs(),
+  client.listKvStores(), client.listQueues(), client.listDatabases(), client.listCatalogs(),
 ]);
-await adminClient.admin().deleteKv('sessions');           // true if deleted, false if absent
+await adminClient.admin().deleteKvStore('sessions');           // true if deleted, false if absent
 await adminClient.admin().deleteQueue('mail_jobs');
 await adminClient.admin().deleteDatabase('scratch');
 await adminClient.admin().deleteCatalog('storefront');
 ```
 
-The same methods (`admin().provision`, `admin().delete*`, `getKv`, `listKvs`,
+The same methods (`admin().provision`, `admin().delete*`, `getKvStore`, `listKvStores`,
 `getQueue`, `listQueues`, `getDatabase`, `listDatabases`, `catalog`,
 `getCatalog`, `listCatalogs`) are also available on `HttpClient` (`connectHttp`).
 
@@ -564,6 +564,16 @@ const batch = await client.multiSearch([
   { catalog: 'storefront', collection: 'products', q: 'shoe', queryBy: ['title'], limit: 5 },
   { namespace: 'other', catalog: 'shop', collection: 'brands', limit: 5 },
 ]);
+
+// Read a whole collection of any size, as it is now: page by id in a snapshot until a page is empty
+await client.catalog('storefront').snapshot(async (snap) => {
+  for (let last = ''; ; ) {
+    const { hits } = await snap.collection(ProductSchema)
+      .search({ where: bind`id > ${last}`, sort: ['id'], limit: 5000 });
+    if (hits.length === 0) break;
+    last = hits.at(-1)!.document.id;
+  }
+});
 ```
 
 `FieldSpec.type` is a typed union (`text`, `keyword`, `int`, `float`, `bool`,
@@ -762,22 +772,22 @@ const { at, replaced } = await client.publishDelayed('reminders.send', { user: 7
 await client.cancelDelayed('reminder_7');   // true if it was waiting
 
 // Read-write token. Fires once per tick across the cluster (headers ldp-tick, ldp-schedule)
-const { applied, schedule } = await client.ensureSchedule('cleanup', {
+const { applied, schedule } = await client.schedule('cleanup').ensure({
   subject: 'jobs.cleanup',
   everyMs: 300_000,       // 5 minutes; or cron: '0 6 * * mon-fri', timezone: 'Europe/Stockholm'
   missed: 'skip',          // default; 'latest' fires once, 'all' each missed tick (max 100)
   payload: '{"job":"cleanup"}',
   headers: { 'content-type': 'application/json' },
 });
-await client.getSchedule('cleanup');        // ScheduleInfo | null
+await client.schedule('cleanup').info();        // ScheduleInfo | null
 await client.listSchedules();               // nextAt, fired, missedTicks, lastFiredAt, createdAt, lastError
-await client.pauseSchedule('cleanup'); await client.resumeSchedule('cleanup');
-await client.runSchedule('cleanup');        // publish now
-await client.deleteSchedule('cleanup');
+await client.schedule('cleanup').pause(); await client.schedule('cleanup').resume();
+await client.schedule('cleanup').run();        // publish now
+await client.schedule('cleanup').delete();
 ```
 
-The HTTP client has `publishDelayed`, `cancelDelayed`, `ensureSchedule`,
-`listSchedules`, `deleteSchedule` and `scheduleAction(name, 'pause' | 'resume' | 'run')`.
+The HTTP client has `publishDelayed`, `cancelDelayed`, `listSchedules` and
+the same `schedule(name)`.
 
 ## HTTP client (browser or no TCP)
 
@@ -848,7 +858,7 @@ On the binary protocol, `Client` sends a `T_TRACE` prefix frame for sampled span
 
 ## Testing with `ldp/testing`
 
-`startSim` / `useSim` run `ldp simulate` automatically from either a local `ldp` binary (`LDP_BIN`, `{ bin }`, or `ldp` on `PATH`) **or** an ephemeral Docker container (`docker run --rm -d -p 127.0.0.1:0:7422 -p 127.0.0.1:0:7423 ghcr.io/lowercase-ab/ldp:{{version}}`) when no binary is installed (so it works out of the box on macOS, Windows, and Linux CI alike). Set `LDP_SIM_URL` to reuse a long-lived simulator across runs (`useSim` attaches without stopping it on `close()`). Guard simulator tests with `isSimAvailable()`: `sim.uiUrl` is the web UI on the simulator's HTTP port (no sign-in): print it to look at and change the data by hand (SQL editor, key-values, queues, search).
+`startSim` / `useSim` run `ldp simulate` automatically from either a local `ldp` binary (`LDP_BIN`, `{ bin }`, or `ldp` on `PATH`) **or** an ephemeral Docker container (`docker run --rm -d -p 127.0.0.1:0:7422 -p 127.0.0.1:0:7423 ghcr.io/lowercase-ab/ldp:{{version}}`) when no binary is installed (so it works out of the box on macOS, Windows, and Linux CI alike). Set `LDP_SIM_URL` to reuse a long-lived simulator across runs (`useSim` attaches without stopping it on `close()`). Guard simulator tests with `isSimAvailable()`: `sim.uiUrl` is the web UI on the simulator's HTTP port (no sign-in): print it to look at and change the data by hand (SQL editor, KV stores, queues, search).
 
 ```ts
 import { isSimAvailable, useSim, startSim, connectSim, connectSimFromEnv, type SimHarness } from 'ldp/testing';
@@ -876,9 +886,9 @@ await using client = await sim.connect();      // real ldp Client (or call app's
 using http = sim.connectHttp();                // real ldp HttpClient
 
 await sim.clock.advance(60_000);               // expire KV TTLs, locks, ack_wait; fire timers/schedules; advance SQL NOW()
-await sim.kv('cache').evictPrefix('user:');    // bust cache keys (or evictAll() / evict([...]))
-await sim.kv('cache').setFull(true);           // exercise KV_FULL handling
-await sim.kv('cache').setStaleLag(true);       // freeze stale-read snapshot
+await sim.kvStore('cache').evictPrefix('user:');    // bust cache keys (or evictAll() / evict([...]))
+await sim.kvStore('cache').setFull(true);           // exercise KV_FULL handling
+await sim.kvStore('cache').setStaleLag(true);       // freeze stale-read snapshot
 await sim.db('main').setStaleLag(true);        // freeze SQL stale-read snapshot + minLsn checks
 await sim.outbox().pause();                    // hold SQL outbox delivery until sim.outbox().flush()
 await sim.faults.failNext({ component: 'sql', target: 'main', kind: 'conflict' });

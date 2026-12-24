@@ -154,7 +154,7 @@ export class UnknownError extends LdpError {
   }
 }
 
-/** The kind of a key-value, queue, lock or timer reply code (`KV_*`). */
+/** The kind of a KV store, queue, lock or timer reply code (`KV_*`). */
 export function kvErrorKind(code: number): ErrorKind {
   switch (code) {
     case KV_NOT_FOUND:

@@ -5,7 +5,7 @@
 import {
   type AppliedCatalog,
   type AppliedDatabase,
-  type AppliedKv,
+  type AppliedKvStore,
   type AppliedQueue,
   type AppliedSchedule,
   type CatalogInfo,
@@ -16,10 +16,10 @@ import {
   type DatabaseInfo,
   type EnsureCatalogOptions,
   type EnsureDatabaseOptions,
-  type EnsureKvOptions,
+  type EnsureKvStoreOptions,
   type EnsureQueueOptions,
-  type KvInfo,
-  type KvWhenFull,
+  type KvStoreInfo,
+  type KvStoreWhenFull,
   parseOptTimestamp,
   parseTimestamp,
   type QueueControls,
@@ -66,7 +66,7 @@ function parseApplied(v: unknown): ResourceApplied {
   return 'unchanged';
 }
 
-export function serializeEnsureKv(opts?: EnsureKvOptions): string {
+export function serializeEnsureKv(opts?: EnsureKvStoreOptions): string {
   if (!opts) return '{}';
   const body: Record<string, unknown> = {};
   if (opts.tier !== undefined) body.tier = opts.tier;
@@ -128,7 +128,7 @@ export function serializeEnsureCatalog(opts?: EnsureCatalogOptions): string {
   return JSON.stringify(body);
 }
 
-export function parseKvInfo(raw: Record<string, unknown>): KvInfo {
+export function parseKvInfo(raw: Record<string, unknown>): KvStoreInfo {
   return {
     name: String(raw.name ?? ''),
     tier: (raw.tier === 'memory' ? 'memory' : 'durable') as ResourceTier,
@@ -136,21 +136,19 @@ export function parseKvInfo(raw: Record<string, unknown>): KvInfo {
     readReplicas: parseReadReplicas(raw.readReplicas),
     ttlSecs: Number(raw.ttlSecs ?? 0),
     maxBytes: Number(raw.maxBytes ?? 0),
-    whenFull: (raw.whenFull === 'evict' ? 'evict' : 'reject') as KvWhenFull,
+    whenFull: (raw.whenFull === 'evict' ? 'evict' : 'reject') as KvStoreWhenFull,
     publishTo: typeof raw.publishTo === 'string' && raw.publishTo.length > 0 ? raw.publishTo : null,
     createdAt: parseTimestamp(raw.createdAt),
     createdBy: String(raw.createdBy ?? ''),
   };
 }
 
-export function parseAppliedKv(raw: Record<string, unknown>): AppliedKv {
-  return {
-    applied: parseApplied(raw.applied),
-    kv: parseKvInfo((raw.kv ?? {}) as Record<string, unknown>),
-  };
+export function parseAppliedKv(raw: Record<string, unknown>): AppliedKvStore {
+  const kvStore = parseKvInfo((raw.kv ?? {}) as Record<string, unknown>);
+  return { applied: parseApplied(raw.applied), kvStore, kv: kvStore };
 }
 
-export function parseKvList(raw: Record<string, unknown>): KvInfo[] {
+export function parseKvList(raw: Record<string, unknown>): KvStoreInfo[] {
   const arr = Array.isArray(raw.kvs) ? raw.kvs : [];
   return arr.map((item) => parseKvInfo((item ?? {}) as Record<string, unknown>));
 }

@@ -6,10 +6,15 @@
 // client and the HTTP / browser client share the exact same typed SQL surface.
 
 import { type Bound, resolveSql } from './bind.ts';
-import { ResourceError, SqlError } from './errors.ts';
+import { EnvironmentError, ResourceError, SqlError } from './errors.ts';
 import { pathSegment } from './path.ts';
 import { parseOutboxStatus, parseSyncsStatus, parseWaitOutboxResult, serializeWaitOutbox, serializeWaitSync } from './resources.ts';
 import type {
+  MigrateDownOptions,
+  MigrateDownReport,
+  MigrateOptions,
+  MigrateReport,
+  MigrationStatus,
   OutboxStatus,
   SqlAnswer,
   SqlColumn,
@@ -977,7 +982,16 @@ export interface SqlRunner {
     opts?: TransactionOptions,
   ): Promise<T>;
   adminRequest?(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<SqlAdminAnswer>;
+  /** Migrations need the locks of the binary protocol, so only a TCP `Client` has this. */
+  readonly migrations?: MigrationRunner;
   readonly closed?: boolean;
+}
+
+/** @internal Runs migrations for `DatabaseHandle` (see `migrate.ts`). */
+export interface MigrationRunner {
+  up(database: string, opts: MigrateOptions): Promise<MigrateReport>;
+  down(database: string, opts: MigrateDownOptions): Promise<MigrateDownReport>;
+  status(database: string, opts: MigrateOptions): Promise<MigrationStatus[]>;
 }
 
 const ERR_TX_PARALLEL_INIT =
@@ -1272,6 +1286,36 @@ export class DatabaseHandle<Db extends string = DefaultDatabase> {
     return this.runner.transaction(this.database, fn as (tx: SqlTransaction<string>) => Promise<T>, opts);
   }
 
+  private get migrations(): MigrationRunner {
+    if (!this.runner.migrations) {
+      throw new EnvironmentError('migrations need a TCP client: use connect() instead of connectHttp()');
+    }
+    return this.runner.migrations;
+  }
+
+  /**
+   * Opt-in migration runner (TCP `Client` only): acquires distributed lock
+   * `migrations/<database>`, verifies write-only SHA-256 history in
+   * `_migrations`, and applies pending migrations.
+   */
+  async migrate(opts: MigrateOptions): Promise<MigrateReport> {
+    return this.migrations.up(this.database, opts);
+  }
+
+  /**
+   * Roll back applied migrations in reverse order under distributed lock
+   * `migrations/<database>` (TCP `Client` only). Refuses any destructive `down`
+   * by default unless `allowDestructiveDown: true` is passed.
+   */
+  async migrateDown(opts: MigrateDownOptions): Promise<MigrateDownReport> {
+    return this.migrations.down(this.database, opts);
+  }
+
+  /** Inspect applied, pending, modified, and missing migrations for this database (TCP `Client` only). */
+  async migrateStatus(opts: MigrateOptions): Promise<MigrationStatus[]> {
+    return this.migrations.status(this.database, opts);
+  }
+
   private async adminCall(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<unknown> {
     if (!this.runner.adminRequest) {
       throw new ResourceError(500, 'SQL runner does not support admin introspection requests');
@@ -1298,14 +1342,14 @@ export class DatabaseHandle<Db extends string = DefaultDatabase> {
   }
 
   /** Inspect live `CREATE SYNC` status, tracked counts, target health, and schema compatibility diagnostics. */
-  async syncStatus(): Promise<SyncsStatus> {
+  async syncsStatus(): Promise<SyncsStatus> {
     const data = (await this.adminCall('GET', `/databases/${pathSegment(this.database)}/syncs`)) as Record<string, unknown>;
     return parseSyncsStatus(data);
   }
 
-  /** Alias for `syncStatus()`. */
-  syncsStatus(): Promise<SyncsStatus> {
-    return this.syncStatus();
+  /** @deprecated Use `syncsStatus()`. */
+  syncStatus(): Promise<SyncsStatus> {
+    return this.syncsStatus();
   }
 
   /** Wait until this database's outbox has drained through `opts.lsn` (or current LSN), optionally following downstream sync targets. */

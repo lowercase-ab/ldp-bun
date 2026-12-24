@@ -212,7 +212,7 @@ export const V_TIMESTAMP = 9;
 export const V_TIMESTAMPTZ = 10;
 export const V_ARRAY = 11;
 
-/** Key-value / queue / lock reply error codes. */
+/** KV store / queue / lock reply error codes. */
 export const KV_NOT_FOUND = 1;
 export const KV_PERMISSION = 2;
 export const KV_CONFLICT = 3;
@@ -247,7 +247,7 @@ export interface NodeAddr {
   name: string;
   /** Its client addresses (`host:port`), in order of preference: tried in turn. */
   addrs: string[];
-  /** What the node runs: bits 1 key-values, 2 queues, 4 search, 8 db. */
+  /** What the node runs: bits 1 KV stores, 2 queues, 4 search, 8 db. */
   roles: number;
 }
 
@@ -658,7 +658,7 @@ export interface Subscription extends AsyncIterable<Message>, Disposable {
   recv(signal?: AbortSignal): Promise<Message | null>;
 }
 
-// --- Key-Values & Change Feeds ---
+// --- KV Stores & Change Feeds ---
 
 export interface KvEntry {
   version: bigint;
@@ -679,7 +679,7 @@ export interface KvValue extends KvEntry {
 export interface KvPutOptions {
   /** Only write if the key is currently at this version (`0n`: must not exist). */
   expect?: bigint;
-  /** Time to live in seconds (`0`: forever; omitted: key-value default). */
+  /** Time to live in seconds (`0`: forever; omitted: KV store default). */
   ttlSecs?: number;
   headers?: HeadersInput;
   /** Force an immediate WAL `fdatasync` on leader and every in-sync replica before confirming. */
@@ -694,7 +694,7 @@ export interface KvDeleteOptions {
 }
 
 export interface KvIncrOptions {
-  /** Time to live in seconds (`0`: forever; omitted: key-value default). Same rule as `put`. */
+  /** Time to live in seconds (`0`: forever; omitted: KV store default). Same rule as `put`. */
   ttlSecs?: number;
   /** Force an immediate WAL `fdatasync` on leader and every in-sync replica before confirming. */
   sync?: boolean;
@@ -717,14 +717,20 @@ export interface KvBatchItem {
   ttlSecs?: number;
 }
 
-export interface KvBatchWrite {
-  kv: string;
+/** One write of `KvStore.batch`: a value for a key, or its delete. */
+export interface KvWrite {
   key: Uint8Array | string;
   /** Omit or pass `null` to delete the key. */
   value?: PayloadInput | null;
   headers?: HeadersInput;
   expect?: bigint;
   ttlSecs?: number;
+}
+
+/** @deprecated A write of the older `client.kvBatch`; `KvStore.batch` takes {@link KvWrite}. */
+export interface KvBatchWrite extends KvWrite {
+  /** The KV store, the same in every write of a batch. */
+  kv: string;
 }
 
 export interface KvScanOptions {
@@ -762,7 +768,7 @@ export type KvReply =
   | { kind: 'entries'; items: Array<{ key: Uint8Array; entry: KvEntry }>; more: boolean }
   | { kind: 'incr'; value: bigint; version: bigint };
 
-/** Header carrying the source key-value name on a KV-published message. */
+/** Header carrying the source KV store name on a KV-published message. */
 export const KV_HEADER = 'ldp-kv';
 /** Header carrying the UTF-8 key on a KV-published message (omitted if binary/control; see `KEY_BASE64_HEADER`). */
 export const KEY_HEADER = 'ldp-key';
@@ -780,6 +786,9 @@ export type KvEventOp = 'put' | 'delete' | 'expire' | 'evict';
 
 /** Metadata decoded from the `ldp-*` headers of a KV-published pub/sub or queue message. */
 export interface KvEvent {
+  /** The KV store the entry is in. */
+  kvStore: string;
+  /** @deprecated The older name of `kvStore`. */
   kv: string;
   key: Uint8Array;
   keyText(): string;
@@ -852,6 +861,7 @@ export function parseKvEvent(msg: { headers: Headers } | Headers): KvEvent | nul
     }
   }
   return {
+    kvStore: kv,
     kv,
     key,
     keyText: () => kvEventTextDecoder.decode(key),
@@ -1441,6 +1451,8 @@ export interface SearchQuery {
   facets?: readonly (string | FacetSpec)[];
   limit?: number;
   offset?: number;
+  /** Search the catalog as it was in this snapshot (`catalog.snapshot(…)` sets it). */
+  snapshot?: string;
 }
 
 export interface MultiSearchItem extends SearchQuery {
@@ -1514,6 +1526,29 @@ export interface Catalog {
   deleteCollection(name: string): Promise<boolean>;
   collection<Doc = Record<string, unknown>>(name: string): Collection<Doc>;
   collection<Def extends CollectionDef<string, any, any>>(def: Def): Collection<Def['_doc']>;
+  /**
+   * Run `fn` with this catalog's collections as they are now: every search in
+   * the snapshot sees the same documents, whatever is written meanwhile. To
+   * read a whole collection, page through it by `id` until a page is empty.
+   *
+   * The snapshot lives in the memory of one node. It ends when `fn` does,
+   * after 60 seconds without a search, when that node runs short of memory,
+   * and when it restarts. Searches in it then fail with `404`, and the
+   * reading starts over in a new one.
+   */
+  snapshot<T>(fn: (snap: CatalogSnapshot) => Promise<T>): Promise<T>;
+}
+
+/** A catalog as it was at one moment ({@link Catalog.snapshot}). */
+export interface CatalogSnapshot {
+  /** What `SearchQuery.snapshot` takes. */
+  readonly id: string;
+  /** How long it stays open without a search. */
+  readonly idleTimeoutMs: number;
+  collection<Doc = Record<string, unknown>>(name: string): Pick<Collection<Doc>, 'catalog' | 'name' | 'search'>;
+  collection<Def extends CollectionDef<string, any, any>>(
+    def: Def,
+  ): Pick<Collection<Def['_doc']>, 'catalog' | 'name' | 'search'>;
 }
 
 export interface Collection<Doc = Record<string, unknown>> {
@@ -1532,14 +1567,14 @@ export interface Collection<Doc = Record<string, unknown>> {
   import<T = Doc>(docs: readonly (Uint8Array | string | CollectionDocInput<NoInferInput<T>>)[]): Promise<ImportItemResult[]>;
 }
 
-// --- Namespace Resource Management (KVs, Queues, Databases) ---
+// --- Namespace Resource Management (KV stores, Queues, Databases) ---
 
 export type ResourceApplied = 'created' | 'updated' | 'unchanged';
 export type ResourceTier = 'durable' | 'memory';
-export type KvWhenFull = 'reject' | 'evict';
+export type KvStoreWhenFull = 'reject' | 'evict';
 export type ReadReplicasSetting = number | 'all';
 
-export interface EnsureKvOptions {
+export interface EnsureKvStoreOptions {
   /** Storage tier (`'durable'` default on create; immutable once created). */
   tier?: ResourceTier;
   /** Node failures to survive (`1` or `2`; default: the namespace's, else `1`). Refused when the eligible nodes cannot hold it. */
@@ -1551,7 +1586,7 @@ export interface EnsureKvOptions {
   /** Size limit in bytes (`0` disables limit). */
   maxBytes?: number;
   /** Behavior when size limit is reached: `'reject'` or `'evict'`. */
-  whenFull?: KvWhenFull;
+  whenFull?: KvStoreWhenFull;
   /**
    * Subject prefix to publish key updates to (`<prefix>.put`, `<prefix>.delete`,
    * `<prefix>.expire`, `<prefix>.evict`). Pass `null` (or `''`) to stop publishing;
@@ -1560,26 +1595,37 @@ export interface EnsureKvOptions {
   publishTo?: string | null;
 }
 
-export interface KvInfo {
+export interface KvStoreInfo {
   name: string;
   tier: ResourceTier;
-  /** Set on the key-value itself (`null`: inherited). */
+  /** Set on the KV store itself (`null`: inherited). */
   tolerance: number | null;
-  /** Set on the key-value itself (`null`: inherited). */
+  /** Set on the KV store itself (`null`: inherited). */
   readReplicas: ReadReplicasSetting | null;
   ttlSecs: number;
   maxBytes: number;
-  whenFull: KvWhenFull;
-  /** Subject prefix this key-value publishes updates to (`null`: none). */
+  whenFull: KvStoreWhenFull;
+  /** Subject prefix this KV store publishes updates to (`null`: none). */
   publishTo: string | null;
   createdAt: Date;
   createdBy: string;
 }
 
-export interface AppliedKv {
+export interface AppliedKvStore {
   applied: ResourceApplied;
-  kv: KvInfo;
+  kvStore: KvStoreInfo;
+  /** @deprecated The older name of `kvStore`. */
+  kv: KvStoreInfo;
 }
+
+/** @deprecated The older name of {@link KvStoreWhenFull}. */
+export type KvWhenFull = KvStoreWhenFull;
+/** @deprecated The older name of {@link EnsureKvStoreOptions}. */
+export type EnsureKvOptions = EnsureKvStoreOptions;
+/** @deprecated The older name of {@link KvStoreInfo}. */
+export type KvInfo = KvStoreInfo;
+/** @deprecated The older name of {@link AppliedKvStore}. */
+export type AppliedKv = AppliedKvStore;
 
 export interface RateLimit {
   /** Maximum deliveries per `perMs` interval. */
@@ -2143,3 +2189,84 @@ export interface WaitReadyOptions {
   pollIntervalMs?: number;
 }
 
+// --- SQL migrations (`migrate.ts`) ---
+
+export interface LoadedMigration {
+  readonly id: string;
+  readonly checksum: string;
+  readonly upSql: string;
+  readonly downSql: string;
+  readonly upTransactional: boolean;
+  readonly downTransactional: boolean;
+  readonly downDestructive: boolean;
+  readonly downDestructiveReason?: string;
+}
+
+export interface MigrateOptions {
+  /** Directory containing paired `.up.sql` / `.down.sql` files. */
+  dir?: string;
+  /** Pre-loaded migrations (alternative to `dir`). */
+  migrations?: readonly LoadedMigration[];
+  /**
+   * Migration scope within the target database (default `'default'`).
+   * Allows multiple independent migration streams (for example `'service'` and
+   * `'management'`) to share the same database without colliding.
+   */
+  scope?: string;
+  /** How long (ms) to wait for the distributed lock `migrations/<db>` (default `30000`). */
+  lockWaitMs?: number;
+  /** Lease duration (ms) for the distributed lock, renewed in the background (default `15000`). */
+  lockLeaseMs?: number;
+  /** Diagnostic owner tag on the distributed lock (default `'ldp-migrate'`). */
+  lockOwner?: string;
+}
+
+export interface MigrateDownOptions extends MigrateOptions {
+  /** Number of latest applied migrations to revert (default `1` unless `to` or `all` is set). */
+  steps?: number;
+  /** Revert all applied migrations strictly newer than this ID (keeping `to` applied). */
+  to?: string;
+  /** Revert every applied migration. */
+  all?: boolean;
+  /**
+   * Whether destructive `down` migrations are allowed to execute (default `false`, fail-closed).
+   * Pass `allowDestructiveDown: !isProduction` when calling from dev tooling.
+   * When `false`, throws `MigrationError('destructive_down')` before executing any step.
+   * When `true`, logs a warning and runs the rollback.
+   */
+  allowDestructiveDown?: boolean;
+  /** Optional hook called whenever a destructive `down` runs under `allowDestructiveDown: true`. */
+  onWarning?: (message: string, info: { id: string; reason?: string }) => void;
+}
+
+export interface AppliedMigration {
+  id: string;
+  checksum: string;
+  durationMs: number;
+}
+
+export interface MigrateReport {
+  applied: AppliedMigration[];
+  alreadyApplied: number;
+}
+
+export interface RevertedMigration {
+  id: string;
+  destructive: boolean;
+  durationMs: number;
+}
+
+export interface MigrateDownReport {
+  reverted: RevertedMigration[];
+}
+
+export type MigrationState = 'applied' | 'pending' | 'modified' | 'missing';
+
+export interface MigrationStatus {
+  id: string;
+  checksum: string;
+  state: MigrationState;
+  destructiveDown: boolean;
+  appliedAt?: string;
+  durationMs?: number;
+}

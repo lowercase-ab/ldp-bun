@@ -47,12 +47,12 @@ export const BUNDLED_SKILL_FILES: readonly BundledSkillFileMeta[] = [
   {
     name: 'cli.md',
     title: 'Command line',
-    summary: 'The ldp CLI: setup (namespaces, tokens, key-values, queues, databases), scripts, debugging',
+    summary: 'The ldp CLI: setup (namespaces, tokens, KV stores, queues, databases), scripts, debugging',
   },
   {
     name: 'sql.md',
     title: 'SQL databases',
-    summary: 'The SQL dialect, migrations, triggers and sending rows to subjects, key-values and search',
+    summary: 'The SQL dialect, migrations, triggers and sending rows to subjects, KV stores and search',
   },
   {
     name: 'search.md',

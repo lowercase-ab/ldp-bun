@@ -8,7 +8,7 @@
 // The host owns placement (shard locks), one turn at a time per actor,
 // deactivation and reminders. State is the application's: an actor kind is
 // defined with an activation function, which loads the actor with whatever
-// the application has (a database handle, a key-value, config) and writes it
+// the application has (a database handle, a KV store, config) and writes it
 // back in `handle` or `flush`, carrying `ctx.fencingToken` into the write
 // (`where fencing_token <= $token`) so a host that lost the shard cannot
 // overwrite a newer owner.
@@ -680,7 +680,8 @@ class ShardRunner {
   private async runMailbox(): Promise<void> {
     const durablePrefix = `actors.${ACTORS_VERSION}.q.${this.def.kind}.${this.shard}.`;
     const consumer = this.client
-      .consumer(this.hostOpts.mailboxQueue ?? DEFAULT_MAILBOX_QUEUE, mailboxConsumer(this.def.kind, this.shard))
+      .queue(this.hostOpts.mailboxQueue ?? DEFAULT_MAILBOX_QUEUE)
+      .consumer(mailboxConsumer(this.def.kind, this.shard))
       .filter(`${durablePrefix}>`)
       .batch(32);
     const inflight = new Set<Promise<void>>();
