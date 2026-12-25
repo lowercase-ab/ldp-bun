@@ -90,7 +90,6 @@ import {
   FRAME_OVERHEAD,
   type Headers,
   type KvBatchItem,
-  type KvBatchWrite,
   type KvReply,
   type LockOp,
   type LockReply,

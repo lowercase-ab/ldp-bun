@@ -7,7 +7,7 @@
 // triggers), a `latest_per_subject` wake queue, SQL timers and locks.
 
 import { hostname } from 'node:os';
-import type { Client } from './client.ts';
+import type { Client, Consumer } from './client.ts';
 import { LdpError, SqlError } from './errors.ts';
 import { type LoadedMigration, sqlMigration } from './migrate.ts';
 import type { MigrationSetup } from './setup.ts';
@@ -717,7 +717,7 @@ export class WorkflowWorker {
     def: WorkflowDefinition,
     m: DeliveredMessage,
     prefix: string,
-    consumer: ReturnType<Client['consumer']>,
+    consumer: Consumer,
   ): Promise<void> {
     const runId = m.subject.startsWith(prefix) ? m.subject.slice(prefix.length) : '';
     if (!runId) {

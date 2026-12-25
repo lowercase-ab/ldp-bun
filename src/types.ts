@@ -727,12 +727,6 @@ export interface KvWrite {
   ttlSecs?: number;
 }
 
-/** @deprecated A write of the older `client.kvBatch`; `KvStore.batch` takes {@link KvWrite}. */
-export interface KvBatchWrite extends KvWrite {
-  /** The KV store, the same in every write of a batch. */
-  kv: string;
-}
-
 export interface KvScanOptions {
   start?: Uint8Array | string;
   end?: Uint8Array | string;
@@ -788,8 +782,6 @@ export type KvEventOp = 'put' | 'delete' | 'expire' | 'evict';
 export interface KvEvent {
   /** The KV store the entry is in. */
   kvStore: string;
-  /** @deprecated The older name of `kvStore`. */
-  kv: string;
   key: Uint8Array;
   keyText(): string;
   op: KvEventOp;
@@ -862,7 +854,6 @@ export function parseKvEvent(msg: { headers: Headers } | Headers): KvEvent | nul
   }
   return {
     kvStore: kv,
-    kv,
     key,
     keyText: () => kvEventTextDecoder.decode(key),
     op,
@@ -1614,18 +1605,7 @@ export interface KvStoreInfo {
 export interface AppliedKvStore {
   applied: ResourceApplied;
   kvStore: KvStoreInfo;
-  /** @deprecated The older name of `kvStore`. */
-  kv: KvStoreInfo;
 }
-
-/** @deprecated The older name of {@link KvStoreWhenFull}. */
-export type KvWhenFull = KvStoreWhenFull;
-/** @deprecated The older name of {@link EnsureKvStoreOptions}. */
-export type EnsureKvOptions = EnsureKvStoreOptions;
-/** @deprecated The older name of {@link KvStoreInfo}. */
-export type KvInfo = KvStoreInfo;
-/** @deprecated The older name of {@link AppliedKvStore}. */
-export type AppliedKv = AppliedKvStore;
 
 export interface RateLimit {
   /** Maximum deliveries per `perMs` interval. */

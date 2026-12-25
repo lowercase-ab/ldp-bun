@@ -2,7 +2,7 @@
 
 Part of the LDP skill ([SKILL.md]({{base}}/SKILL.md) explains the concepts;
 read it first). This is the Bun-native client: binary protocol over
-`Bun.connect()`, zero dependencies, every LDP feature. Requires **Bun >= 1.4**.
+`Bun.connect()`, zero dependencies, every LDP feature. Requires **Bun >= 1.5**.
 
 ## Install
 

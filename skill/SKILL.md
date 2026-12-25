@@ -21,7 +21,7 @@ It holds, grouped in **namespaces**:
 
 | You are writing… | Read |
 | --- | --- |
-| Bun (>= 1.4) server code, or the browser half of a Bun app | [bun.md]({{base}}/bun.md) |
+| Bun (>= 1.5) server code, or the browser half of a Bun app | [bun.md]({{base}}/bun.md) |
 | Rust | [rust.md]({{base}}/rust.md) |
 | Node.js, Deno or another non-Bun JavaScript runtime | [typescript.md]({{base}}/typescript.md) |
 | Any other language (Python, Go, …), plain browser `fetch`, or `curl` | [http.md]({{base}}/http.md) |

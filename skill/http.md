@@ -177,7 +177,7 @@ differs from the existing resource. No replica count is needed; `tolerance` (1 o
 2 node failures to survive) and `read_replicas` override the namespace default:
 
 ```bash
-# KV stores: GET /kv-stores, GET/PUT/DELETE /kv-stores/{name} (servers up to 0.2.5: /kvs)
+# KV stores: GET /kv-stores, GET/PUT/DELETE /kv-stores/{name}
 curl -X PUT -H "Authorization: Bearer $LDP_TOKEN" -H 'Content-Type: application/json' \
   -d '{"tier":"memory","ttlSecs":900,"maxBytes":268435456,"whenFull":"evict"}' \
   http://127.0.0.1:7422/v1/namespaces/shop/kv-stores/sessions

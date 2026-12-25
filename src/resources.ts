@@ -145,7 +145,7 @@ export function parseKvInfo(raw: Record<string, unknown>): KvStoreInfo {
 
 export function parseAppliedKv(raw: Record<string, unknown>): AppliedKvStore {
   const kvStore = parseKvInfo((raw.kvStore ?? {}) as Record<string, unknown>);
-  return { applied: parseApplied(raw.applied), kvStore, kv: kvStore };
+  return { applied: parseApplied(raw.applied), kvStore };
 }
 
 export function parseKvList(raw: Record<string, unknown>): KvStoreInfo[] {

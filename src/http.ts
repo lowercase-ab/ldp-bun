@@ -656,26 +656,6 @@ export class HttpClient implements Disposable, AsyncDisposable {
     return parseScheduleList(JSON.parse(res.text) as Record<string, unknown>);
   }
 
-  /** @deprecated Use `schedule(name).ensure(…)`. */
-  ensureSchedule(name: string, spec: ScheduleSpec, signal?: AbortSignal): Promise<AppliedSchedule> {
-    return this.schedule(name).ensure(spec, signal);
-  }
-
-  /** @deprecated Use `schedule(name).info()`. */
-  getSchedule(name: string, signal?: AbortSignal): Promise<ScheduleInfo | null> {
-    return this.schedule(name).info(signal);
-  }
-
-  /** @deprecated Use `schedule(name).delete()`. */
-  deleteSchedule(name: string, signal?: AbortSignal): Promise<boolean> {
-    return this.schedule(name).delete(signal);
-  }
-
-  /** @deprecated Use `schedule(name).pause()`, `.resume()` or `.run()`. */
-  scheduleAction(name: string, action: 'pause' | 'resume' | 'run', signal?: AbortSignal): Promise<ScheduleInfo> {
-    return this.schedule(name)[action](signal);
-  }
-
   /**
    * Return an explicit namespace-admin handle (`HttpNamespaceAdmin`) for
    * provisioning or deleting durable infrastructure containers (databases,
@@ -700,21 +680,11 @@ export class HttpClient implements Disposable, AsyncDisposable {
     throw new ResourceError(res.status, extractJsonError(res.text));
   }
 
-  /** @deprecated The older name of `getKvStore`. */
-  getKv(name: string, signal?: AbortSignal): Promise<KvStoreInfo | null> {
-    return this.getKvStore(name, signal);
-  }
-
   /** List all KV stores in this namespace. */
   async listKvStores(signal?: AbortSignal): Promise<KvStoreInfo[]> {
     const res = await this.resourceFetch('GET', '/kv-stores', undefined, signal);
     if (!res.ok) throw new ResourceError(res.status, extractJsonError(res.text));
     return parseKvList(JSON.parse(res.text) as Record<string, unknown>);
-  }
-
-  /** @deprecated The older name of `listKvStores`. */
-  listKvs(signal?: AbortSignal): Promise<KvStoreInfo[]> {
-    return this.listKvStores(signal);
   }
 
   /** Delete a KV store from this namespace (`true` if deleted, `false` if absent). */
@@ -884,31 +854,6 @@ export class HttpClient implements Disposable, AsyncDisposable {
     const res = await this.rawFetch(method, path, headers, payload, signal, false, timeoutMs);
     const text = await res.text();
     return { status: res.status, ok: res.ok, text: () => text };
-  }
-
-  /** @deprecated Use `db(name).outboxStatus()`. */
-  outboxStatus(database: string): Promise<OutboxStatus> {
-    return this.db(database).outboxStatus();
-  }
-
-  /** @deprecated Use `db(name).syncsStatus()`. */
-  syncStatus(database: string): Promise<SyncsStatus> {
-    return this.db(database).syncsStatus();
-  }
-
-  /** @deprecated Use `db(name).syncsStatus()`. */
-  syncsStatus(database: string): Promise<SyncsStatus> {
-    return this.db(database).syncsStatus();
-  }
-
-  /** @deprecated Use `db(name).waitOutbox(…)`. */
-  waitOutbox(database: string, opts?: WaitOutboxOptions): Promise<WaitOutboxResult> {
-    return this.db(database).waitOutbox(opts);
-  }
-
-  /** @deprecated Use `db(name).waitSync(…)`. */
-  waitSync(database: string, sync: string, opts?: WaitSyncOptions): Promise<WaitOutboxResult> {
-    return this.db(database).waitSync(sync, opts);
   }
 
   private get sqlRunner(): SqlRunner {
@@ -2403,26 +2348,6 @@ export class HttpQueueHandle {
   /** Open a handle to the live controls of consumer `name` (fetching messages needs a TCP `Client`). */
   consumer(name: string): HttpConsumerHandle {
     return new HttpConsumerHandle(this.client, this.name, name);
-  }
-
-  /** @deprecated Use `consumer(name).setControls(…)`. */
-  setConsumerControls(consumer: string, controls: QueueControls, signal?: AbortSignal): Promise<ConsumerInfo | null> {
-    return this.consumer(consumer).setControls(controls, signal);
-  }
-
-  /** @deprecated Use `consumer(name).pause()`. */
-  pauseConsumer(consumer: string, signal?: AbortSignal): Promise<ConsumerInfo | null> {
-    return this.consumer(consumer).pause(signal);
-  }
-
-  /** @deprecated Use `consumer(name).resume()`. */
-  resumeConsumer(consumer: string, signal?: AbortSignal): Promise<ConsumerInfo | null> {
-    return this.consumer(consumer).resume(signal);
-  }
-
-  /** @deprecated Use `consumer(name).delete()`. */
-  deleteConsumer(consumer: string, signal?: AbortSignal): Promise<boolean> {
-    return this.consumer(consumer).delete(signal);
   }
 }
 

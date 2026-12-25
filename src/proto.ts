@@ -22,7 +22,6 @@ import {
   type Frame,
   type Headers,
   type KvBatchItem,
-  type KvBatchWrite,
   type KvEntry,
   type KvOp,
   type KvReply,

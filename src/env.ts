@@ -4,8 +4,8 @@
 
 import { EnvironmentError } from './errors.ts';
 
-/** Minimum Bun version targeted by `ldp-bun` (Bun 1.4+). */
-export const MIN_BUN_VERSION = '1.4.0';
+/** Minimum Bun version targeted by `ldp-bun` (Bun 1.5+). */
+export const MIN_BUN_VERSION = '1.5.0';
 
 const g = globalThis as unknown as {
   Bun?: {
@@ -26,7 +26,7 @@ export const isBrowser: boolean = !isBun && (typeof g.window !== 'undefined' || 
 /** Running Bun version string, or `null` outside Bun. */
 export const bunVersion: string | null = isBun && typeof g.Bun?.version === 'string' ? g.Bun.version : null;
 
-/** True when running on Bun >= `MIN_BUN_VERSION` (1.4.0). */
+/** True when running on Bun >= `MIN_BUN_VERSION` (1.5.0). */
 export function isSupportedBunVersion(): boolean {
   if (!isBun || !bunVersion) return false;
   if (typeof g.Bun?.semver?.satisfies === 'function') {
@@ -44,11 +44,11 @@ export function assertBunRuntime(): void {
   if (!isBun) {
     if (isBrowser) {
       throw new EnvironmentError(
-        'ldp binary TCP connections require a Bun server runtime (>= 1.4); in browser/client code use connectHttp() instead',
+        'ldp binary TCP connections require a Bun server runtime (>= 1.5); in browser/client code use connectHttp() instead',
       );
     }
     throw new EnvironmentError(
-      'ldp-bun binary TCP connections require Bun >= 1.4; use the Tier-2 TypeScript client (ldp/ts) for Node or connectHttp() over HTTP',
+      'ldp-bun binary TCP connections require Bun >= 1.5; use the Tier-2 TypeScript client (ldp/ts) for Node or connectHttp() over HTTP',
     );
   }
 }

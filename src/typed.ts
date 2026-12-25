@@ -1347,11 +1347,6 @@ export class DatabaseHandle<Db extends string = DefaultDatabase> {
     return parseSyncsStatus(data);
   }
 
-  /** @deprecated Use `syncsStatus()`. */
-  syncStatus(): Promise<SyncsStatus> {
-    return this.syncsStatus();
-  }
-
   /** Wait until this database's outbox has drained through `opts.lsn` (or current LSN), optionally following downstream sync targets. */
   async waitOutbox(opts?: WaitOutboxOptions): Promise<WaitOutboxResult> {
     const timeoutMs = opts?.timeoutMs !== undefined ? opts.timeoutMs + 5_000 : undefined;

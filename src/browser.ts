@@ -170,7 +170,6 @@ export type {
   AppliedCatalog,
   AppliedCollection,
   AppliedDatabase,
-  AppliedKv,
   AppliedKvStore,
   AppliedQueue,
   AppliedSchedule,
@@ -196,7 +195,6 @@ export type {
   Delivery,
   EnsureCatalogOptions,
   EnsureDatabaseOptions,
-  EnsureKvOptions,
   EnsureKvStoreOptions,
   EnsureQueueOptions,
   FacetCount,
@@ -220,7 +218,6 @@ export type {
   JoinSpec,
   JsonPayload,
   KvBatchItem,
-  KvBatchWrite,
   KvWrite,
   KvDeleteOptions,
   KvEntry,
@@ -228,7 +225,6 @@ export type {
   KvEventOp,
   KvIncrOptions,
   KvIncrResult,
-  KvInfo,
   KvStoreInfo,
   KvOp,
   KvPutOptions,
@@ -237,7 +233,6 @@ export type {
   KvScanOptions,
   KvScanResult,
   KvValue,
-  KvWhenFull,
   KvStoreWhenFull,
   LdpLogger,
   LinkSpec,
@@ -323,7 +318,7 @@ export type {
 } from './types.ts';
 
 const BROWSER_TCP_ERROR =
-  'ldp binary TCP connections require a Bun server runtime (>= 1.4); in browser/client code use connectHttp() instead';
+  'ldp binary TCP connections require a Bun server runtime (>= 1.5); in browser/client code use connectHttp() instead';
 
 /** Browser guard for `Client`: TCP binary connections are server-only. */
 export class Client {

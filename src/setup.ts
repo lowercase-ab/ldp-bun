@@ -203,8 +203,6 @@ export interface SetupOptions {
   catalogs?: readonly string[];
   /** KV stores that must already exist (created by an admin). */
   kvStores?: readonly string[];
-  /** @deprecated The older name of `kvStores`. */
-  kvs?: readonly string[];
   /** Queues that must already exist (created by an admin). */
   queues?: readonly string[];
   /** SQL migrations to apply (supports multiple databases and multiple scopes). */
@@ -247,7 +245,7 @@ export async function runSetup(client: Client, opts: SetupOptions): Promise<Setu
   const resolvedCollections = (opts.collections ?? []).map((c) => resolveCollectionSetup(c, declaredCatalogs));
   const needCatalogs = new Set<string>(declaredCatalogs);
   for (const c of resolvedCollections) needCatalogs.add(c.catalog);
-  const needKvs = new Set<string>([...(manifest?.kvStores ?? []), ...(opts.kvStores ?? []), ...(opts.kvs ?? [])]);
+  const needKvs = new Set<string>([...(manifest?.kvStores ?? []), ...(opts.kvStores ?? [])]);
   const needQueues = new Set<string>([...(manifest?.queues ?? []), ...(opts.queues ?? [])]);
 
   // 2. Verify all required containers exist in parallel (read_only+ list calls)

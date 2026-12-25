@@ -1,4 +1,4 @@
-// Tier-1 Bun-native client for ldp (requires Bun >= 1.4).
+// Tier-1 Bun-native client for ldp (requires Bun >= 1.5).
 //
 // Exports the binary TCP client (`connect`, `Client`) backed by `Bun.connect()`,
 // the HTTP data-port client (`connectHttp`, `HttpClient`) backed by
@@ -11,7 +11,6 @@ export {
   CollectionHandle,
   connect,
   Consumer,
-  Kv,
   KvStore,
   QueueHandle,
   ScheduleHandle,
@@ -319,7 +318,6 @@ export type {
   AppliedCatalog,
   AppliedCollection,
   AppliedDatabase,
-  AppliedKv,
   AppliedKvStore,
   AppliedQueue,
   AppliedSchedule,
@@ -345,7 +343,6 @@ export type {
   Delivery,
   EnsureCatalogOptions,
   EnsureDatabaseOptions,
-  EnsureKvOptions,
   EnsureKvStoreOptions,
   EnsureQueueOptions,
   FacetCount,
@@ -370,7 +367,6 @@ export type {
   JsonPayload,
   KeepAliveOptions,
   KvBatchItem,
-  KvBatchWrite,
   KvWrite,
   KvDeleteOptions,
   KvEntry,
@@ -378,7 +374,6 @@ export type {
   KvEventOp,
   KvIncrOptions,
   KvIncrResult,
-  KvInfo,
   KvStoreInfo,
   KvOp,
   KvPutOptions,
@@ -387,7 +382,6 @@ export type {
   KvScanOptions,
   KvScanResult,
   KvValue,
-  KvWhenFull,
   KvStoreWhenFull,
   LdpLogger,
   LinkSpec,

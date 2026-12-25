@@ -234,9 +234,6 @@ export interface SimClockController {
   unfreeze(): Promise<ClockStatus>;
 }
 
-/** @deprecated The older name of {@link SimKvStoreController}. */
-export type SimKvController = SimKvStoreController;
-
 export interface SimKvStoreController {
   evict(keys: readonly string[], opts?: { emitEvents?: boolean }): Promise<number>;
   evictPrefix(prefix: string, opts?: { emitEvents?: boolean }): Promise<number>;
@@ -627,11 +624,6 @@ export class SimHarness implements AsyncDisposable {
         await this.control('POST', `${base}/stale_lag`, { enabled });
       },
     };
-  }
-
-  /** @deprecated The older name of `kvStore`. */
-  kv(name: string, namespace = this.defaultNamespace): SimKvStoreController {
-    return this.kvStore(name, namespace);
   }
 
   /** Stale-read lag controls for a SQL database. */

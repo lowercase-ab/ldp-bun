@@ -1,12 +1,12 @@
 {
   "name": "ldp-bun",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "Tier-1 Bun-native client for ldp: binary protocol over Bun.connect() with 0-hop routing, failover, and HTTP/browser support",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
   "engines": {
-    "bun": ">=1.4.0"
+    "bun": ">=1.5.0"
   },
   "bin": {
     "ldp-bun": "./src/cli/main.ts"

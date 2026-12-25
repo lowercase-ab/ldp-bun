@@ -27,7 +27,7 @@ export const BUNDLED_SKILL_FILES: readonly BundledSkillFileMeta[] = [
   {
     name: 'bun.md',
     title: 'Bun client',
-    summary: 'Bun (>= 1.4.5) servers, and the browser half of Bun apps',
+    summary: 'Bun (>= 1.5) servers, and the browser half of Bun apps',
   },
   {
     name: 'rust.md',

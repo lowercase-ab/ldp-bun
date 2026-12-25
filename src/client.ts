@@ -115,7 +115,6 @@ import {
   type Headers,
   type ImportItemResult,
   type KeepAliveOptions,
-  type KvBatchWrite,
   type KvWrite,
   type KvDeleteOptions,
   type KvEntry,
@@ -935,26 +934,6 @@ export class QueueHandle {
   consumer(name: string): Consumer {
     return new Consumer(this.client, this.name, name);
   }
-
-  /** @deprecated Use `consumer(name).setControls(…)`. */
-  setConsumerControls(consumer: string, controls: QueueControls): Promise<ConsumerInfo | null> {
-    return this.consumer(consumer).setControls(controls);
-  }
-
-  /** @deprecated Use `consumer(name).pause()`. */
-  pauseConsumer(consumer: string): Promise<ConsumerInfo | null> {
-    return this.consumer(consumer).pause();
-  }
-
-  /** @deprecated Use `consumer(name).resume()`. */
-  resumeConsumer(consumer: string): Promise<ConsumerInfo | null> {
-    return this.consumer(consumer).resume();
-  }
-
-  /** @deprecated Use `consumer(name).delete()`. */
-  deleteConsumer(consumer: string): Promise<boolean> {
-    return this.consumer(consumer).delete();
-  }
 }
 
 // --- Key-Value Handle ---
@@ -1142,11 +1121,6 @@ export class KvStore {
     return this.deletePrefixInner(EMPTY_BYTES);
   }
 }
-
-/** @deprecated The older name of {@link KvStore}. */
-export const Kv = KvStore;
-/** @deprecated The older name of {@link KvStore}. */
-export type Kv = KvStore;
 
 function kvPrefixEnd(prefix: Uint8Array): Uint8Array {
   for (let i = prefix.length - 1; i >= 0; i--) {
@@ -1548,20 +1522,10 @@ export class Client implements AsyncDisposable {
     return new KvStore(this, name);
   }
 
-  /** @deprecated The older name of `kvStore`. */
-  kv(name: string): KvStore {
-    return this.kvStore(name);
-  }
-
-  /** @deprecated Use `kvStore(name).batch(writes)`; here every item names the same KV store. */
-  kvBatch(items: readonly KvBatchWrite[], opts?: { sync?: boolean }): Promise<bigint[]> {
-    return this._kvBatch(items[0]?.kv ?? '', items, opts);
-  }
-
-  /** Internal: `KvStore.batch`, and `kvBatch`, whose items name their KV store. */
+  /** Internal: `KvStore.batch`. */
   async _kvBatch(
     store: string,
-    items: readonly (KvWrite & { kv?: string })[],
+    items: readonly KvWrite[],
     opts?: { sync?: boolean },
   ): Promise<bigint[]> {
     if (items.length === 0) throw new KvError('a batch has 1 to 1000 writes', 6);
@@ -1570,7 +1534,7 @@ export class Client implements AsyncDisposable {
       const item = items[i]!;
       if (item.value === undefined || item.value === null) {
         wireItems[i] = {
-          kv: item.kv ?? store,
+          kv: store,
           key: item.key,
           value: null,
           expect: item.expect,
@@ -1580,7 +1544,7 @@ export class Client implements AsyncDisposable {
         const encoded = encodePayload(item.value, normalizeHeaders(item.headers));
         validateHeaders(encoded.headers);
         wireItems[i] = {
-          kv: item.kv ?? store,
+          kv: store,
           key: item.key,
           value: encoded.data,
           headers: encoded.headers,
@@ -1593,11 +1557,6 @@ export class Client implements AsyncDisposable {
     const reply = await this._kvWrite('batch', store, (conn, trace) => conn.kvBatch(store, wireItems, sync, trace));
     if (reply.kind !== 'versions') throw new KvError('unexpected reply', 0);
     return reply.versions;
-  }
-
-  /** @deprecated Use `kvStore(name).batchSync(writes)`. */
-  kvBatchSync(items: readonly KvBatchWrite[]): Promise<bigint[]> {
-    return this.kvBatch(items, { sync: true });
   }
 
   /** Internal repeatable KV read (0-hop leader or round-robin reader, immediate MOVED hops, 8 s retry). */
@@ -1756,11 +1715,6 @@ export class Client implements AsyncDisposable {
   /** Open a handle to queue `name` for inspection, deletion/purging, DLQ requeue, and live controls. */
   queue(name: string): QueueHandle {
     return new QueueHandle(this, name);
-  }
-
-  /** @deprecated Use `queue(name).consumer(…)`. */
-  consumer(queue: string, name: string): Consumer {
-    return this.queue(queue).consumer(name);
   }
 
   /**
@@ -2330,21 +2284,6 @@ export class Client implements AsyncDisposable {
     );
   }
 
-  /** @deprecated Use `db(name).migrate(…)`. */
-  migrate(database: string, opts: MigrateOptions): Promise<MigrateReport> {
-    return this.db(database).migrate(opts);
-  }
-
-  /** @deprecated Use `db(name).migrateDown(…)`. */
-  migrateDown(database: string, opts: MigrateDownOptions): Promise<MigrateDownReport> {
-    return this.db(database).migrateDown(opts);
-  }
-
-  /** @deprecated Use `db(name).migrateStatus(…)`. */
-  migrateStatus(database: string, opts: MigrateOptions): Promise<MigrationStatus[]> {
-    return this.db(database).migrateStatus(opts);
-  }
-
   private async sqlOnce(
     database: string,
     sql: string,
@@ -2666,31 +2605,6 @@ export class Client implements AsyncDisposable {
     );
   }
 
-  /** @deprecated Use `db(name).outboxStatus()`. */
-  outboxStatus(database: string): Promise<OutboxStatus> {
-    return this.db(database).outboxStatus();
-  }
-
-  /** @deprecated Use `db(name).syncsStatus()`. */
-  syncStatus(database: string): Promise<SyncsStatus> {
-    return this.db(database).syncsStatus();
-  }
-
-  /** @deprecated Use `db(name).syncsStatus()`. */
-  syncsStatus(database: string): Promise<SyncsStatus> {
-    return this.db(database).syncsStatus();
-  }
-
-  /** @deprecated Use `db(name).waitOutbox(…)`. */
-  waitOutbox(database: string, opts?: WaitOutboxOptions): Promise<WaitOutboxResult> {
-    return this.db(database).waitOutbox(opts);
-  }
-
-  /** @deprecated Use `db(name).waitSync(…)`. */
-  waitSync(database: string, sync: string, opts?: WaitSyncOptions): Promise<WaitOutboxResult> {
-    return this.db(database).waitSync(sync, opts);
-  }
-
   private async adminRequestInner(
     method: string,
     path: string,
@@ -2843,36 +2757,6 @@ export class Client implements AsyncDisposable {
     return parseScheduleList(answer.json<Record<string, unknown>>());
   }
 
-  /** @deprecated Use `schedule(name).ensure(…)`. */
-  ensureSchedule(name: string, spec: ScheduleSpec): Promise<AppliedSchedule> {
-    return this.schedule(name).ensure(spec);
-  }
-
-  /** @deprecated Use `schedule(name).info()`. */
-  getSchedule(name: string): Promise<ScheduleInfo | null> {
-    return this.schedule(name).info();
-  }
-
-  /** @deprecated Use `schedule(name).delete()`. */
-  deleteSchedule(name: string): Promise<boolean> {
-    return this.schedule(name).delete();
-  }
-
-  /** @deprecated Use `schedule(name).pause()`. */
-  pauseSchedule(name: string): Promise<ScheduleInfo> {
-    return this.schedule(name).pause();
-  }
-
-  /** @deprecated Use `schedule(name).resume()`. */
-  resumeSchedule(name: string): Promise<ScheduleInfo> {
-    return this.schedule(name).resume();
-  }
-
-  /** @deprecated Use `schedule(name).run()`. */
-  runSchedule(name: string): Promise<ScheduleInfo> {
-    return this.schedule(name).run();
-  }
-
   /**
    * Declaratively ensure a KV store exists in this namespace (requires namespace `admin` role).
    * Creates if missing, updates mutable settings (`ttl`, `maxBytes`, `whenFull`, `tolerance`,
@@ -2894,21 +2778,11 @@ export class Client implements AsyncDisposable {
     throw new ResourceError(answer.status, extractAdminError(answer));
   }
 
-  /** @deprecated The older name of `getKvStore`. */
-  getKv(name: string): Promise<KvStoreInfo | null> {
-    return this.getKvStore(name);
-  }
-
   /** List all KV stores in this namespace. */
   async listKvStores(): Promise<KvStoreInfo[]> {
     const answer = await this.adminRequest('GET', '/kv-stores');
     if (!answer.ok) throw new ResourceError(answer.status, extractAdminError(answer));
     return parseKvList(answer.json<Record<string, unknown>>());
-  }
-
-  /** @deprecated The older name of `listKvStores`. */
-  listKvs(): Promise<KvStoreInfo[]> {
-    return this.listKvStores();
   }
 
   /**
