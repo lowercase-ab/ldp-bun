@@ -77,6 +77,47 @@ rather than mapping or re-validating in application code.
   primary key together (`54000`). Index long text by its hash: `create index on
   t (md5(body))`.
 
+## Writing fast queries
+
+ldp's planner is rule-based and keeps no statistics, so how you write a query
+determines the plan. On the same schema and indexes, these patterns avoid full
+scans and per-row loops:
+
+- **Explicit booleans and pushed `not`.** Write `where is_active = true` (or
+  `= false`), not bare `where is_active` / `where not is_active`, so the index
+  matches. Push `not` into comparisons (`x >= 10` instead of `not (x < 10)`).
+- **Literal prefix searches.** `like 'abc%'` does not use a B-tree index; for a
+  literal prefix (no `_` or `%` inside the prefix), write UTF-8 range bounds:
+  `where category >= 'abc' and category < 'abd'`.
+- **Keep `exists` decorrelatable.** Do not put `limit 1` or `order by` inside
+  `exists (…)` — it breaks semi-join conversion and forces per-row execution.
+  Prefer `not exists` over a correlated `not in`.
+- **Avoid outer `coalesce` around correlated scalar aggregates.**
+  `coalesce((select sum(x) from o where o.user_id = u.id), 0)` blocks
+  decorrelation; put `coalesce` inside the subquery or write an explicit
+  `left join (select user_id, sum(x) as total from o group by user_id) s on s.user_id = u.id`.
+- **Use `left join`, not `right join`.** `right join` skips predicate pushdown,
+  reordering, lookup joins, and build-side swaps; swap the tables to `left join`.
+- **Lists and composite prefixes.** On a composite index `(a, b)`, expand
+  `a in ('x', 'y') and b >= $1` to `(a = 'x' and b >= $1) or (a = 'y' and b >= $1)`.
+  Above 1,000 items use `= any($1)` (plain `in (…)` stops using the index at
+  1,001 items); for composite `(a, b) in ((1, 2), …)`, write
+  `join (values (1, 2), …) as v(a, b) on t.a = v.a and t.b = v.b`.
+- **Push filters and limits into local subqueries.** Automatic pushdown into
+  `union all` branches is remote-only; write `where` and `order by … limit n`
+  inside each local `union all` branch, CTE, and derived table, and keep
+  non-aggregate filters in `where` rather than `having`.
+- **Set operations and secondary-index extremes.** Rewrite distinct `except` /
+  `intersect` as `not exists` / `exists` to get vectorized anti/semi joins. For
+  ungrouped `min`/`max` on a `not null` secondary-index column, write
+  `order by col asc/desc limit 1`.
+- **Job queues, fact aggregations, and partial indexes.** Index the `order by`
+  columns of `for update skip locked` queries (for example
+  `(status, priority, run_at)`) so claims do not sort the whole table.
+  Pre-aggregate large fact tables before joining dimensions, and repeat a
+  partial index's exact `where` predicate on stricter filters or nullable FK
+  joins.
+
 ## Style
 
 Lowercase SQL, `snake_case` plural tables, `snake_case` columns, `camelCase`
