@@ -31,6 +31,8 @@ export type ErrorKind =
   | 'invalid'
   /** An expected version, lock mode or transaction snapshot no longer holds; nothing was written. For SQL (`40001`): run the transaction again. */
   | 'conflict'
+  /** A fenced write found a newer fencing token already stored; nothing was written. */
+  | 'fenced'
   | 'notFound'
   /** Credentials refused, or no access to the namespace or operation. */
   | 'permission'
@@ -66,6 +68,9 @@ export class LdpError extends Error {
   }
   get conflict(): boolean {
     return this.kind === 'conflict';
+  }
+  get fenced(): boolean {
+    return this.kind === 'fenced';
   }
   get notFound(): boolean {
     return this.kind === 'notFound';
@@ -320,6 +325,17 @@ export function statusToSearchCode(status: number): number {
       return SEARCH_MEMORY_FULL;
     default:
       return SEARCH_INTERNAL;
+  }
+}
+
+/** A fenced write found a newer fencing token already stored; nothing was written. */
+export class FencedError extends LdpError {
+  constructor(
+    readonly stored: bigint,
+    readonly token: bigint,
+    message = `fenced: stored token ${stored} is newer than ${token}`,
+  ) {
+    super(message, 'fenced');
   }
 }
 

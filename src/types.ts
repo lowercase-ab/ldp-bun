@@ -668,12 +668,15 @@ export interface KvEntry {
   value: Uint8Array;
 }
 
+export const FENCING_TOKEN_HEADER = 'ldp-fencing-token';
+
 export interface KvValue extends KvEntry {
   text(): string;
   json<T = unknown>(): T;
   header(name: string): string | undefined;
   headersOf(name: string): string[];
   readonly contentType: string | undefined;
+  readonly fencingToken: bigint | undefined;
 }
 
 export interface KvPutOptions {
@@ -685,6 +688,8 @@ export interface KvPutOptions {
   /** Force an immediate WAL `fdatasync` on leader and every in-sync replica before confirming. */
   sync?: boolean;
 }
+
+export type KvPutFencedOptions = Omit<KvPutOptions, 'expect'>;
 
 export interface KvDeleteOptions {
   /** Only delete if the key is currently at this version. */

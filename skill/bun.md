@@ -198,9 +198,10 @@ const v = await users.put('users/42', { name: 'Ada' }, {
   // expect: 0n       // create-only; expect: someVersion for compare-and-set
 });                   // → bigint version
 await users.put('users/42', { name: 'Ada Lovelace' }, { expect: v });  // KvError with .conflict if it moved
+await users.putFenced('rooms/r1', stateBytes, lock.token);             // header-guarded CAS (ldp-fencing-token); FencedError (.fenced, .stored, .token); also putFencedSync
 
 const e = await users.get('users/42');        // strong read (leader) → KvValue | null
-e?.version; e?.time; e?.text(); e?.json<User>(); e?.header('content-type');
+e?.version; e?.time; e?.text(); e?.json<User>(); e?.header('content-type'); e?.fencingToken;
 await users.getStale('users/42');             // any in-sync or read replica
 
 const page = await users.scan({ start: 'users/', end: 'users0', limit: 100 }); // [start, end), key order
@@ -690,10 +691,19 @@ const remote = actorRef<Add, Total>('counters').connect(client);        // calle
 await host.stop();                                                       // finishes turns, flushes, releases shards
 ```
 
-`ctx` has `client`, `kind`, `id`, `shard`, `fencingToken`, `lost` and
+`ctx` has `client`, `kind`, `id`, `shard`, `fencingToken`, `lost`,
+`spawnBackground((signal) => ...)` (aborted and awaited before `onDeactivate`
+and `flush`), `signal`, `touch()` (resets idle timer), `deactivate()`,
+`draining` / `drainSignal`, and
 `scheduleReminder(name, delayMs, payload)` / `cancelReminder(name)`
 (scheduling a name again replaces it; use one to expire idle state: the actor
-deletes its own row when it fires). A handler error is answered to the caller
+deletes its own row when it fires). Actors can implement `onDeactivate(ctx, reason)`
+for cleanup even when fenced or failed, pass `{ idleTimeoutMs: 0 }` to disable
+auto-idle, and use `kv.putFenced(..., ctx.fencingToken)` (throwing `FencedError`,
+which automatically fences the shard). `host.beginDrain()` sheds empty shards
+immediately and active shards as actors deactivate (`host.waitDrained(timeoutMs)`,
+`host.activeActors`); hosts cooperatively rebalance shards across healthy hosts
+by default (empty shards first). A handler error is answered to the caller
 as `ActorCallError` (`actorKind`, `id`, `message`) and deactivates the actor; a call with no host in time
 rejects with an `unavailable` `LdpError`. A `callDurable` timeout does not
 mean the command is lost: it stays stored and runs once; read its effect

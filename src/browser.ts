@@ -13,6 +13,7 @@ export { bunVersion, isBrowser, isBun, isSupportedBunVersion, MIN_BUN_VERSION } 
 export {
   ClosedError,
   EnvironmentError,
+  FencedError,
   IncompatibleVersionError,
   KvError,
   LdpError,
@@ -86,6 +87,7 @@ export {
   CONTENT_TYPE,
   EMPTY_BYTES,
   EMPTY_HEADERS,
+  FENCING_TOKEN_HEADER,
   ERR_ACCESS_CHANGED,
   ERR_AUTH,
   ERR_PERMISSION,
@@ -227,6 +229,7 @@ export type {
   KvIncrResult,
   KvStoreInfo,
   KvOp,
+  KvPutFencedOptions,
   KvPutOptions,
   KvReply,
   KvScanItem,

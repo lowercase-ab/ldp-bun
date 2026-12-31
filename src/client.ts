@@ -8,6 +8,7 @@
 import { assertBunRuntime, nowMs, sleepMs } from './env.ts';
 import {
   ClosedError,
+  FencedError,
   IncompatibleVersionError,
   KvError,
   LdpError,
@@ -99,6 +100,7 @@ import {
   DEFAULT_MAX_PAYLOAD,
   type DelayedResult,
   type DelayOptions,
+  FENCING_TOKEN_HEADER,
   type DeleteResult,
   type DeleteWhereOptions,
   type Delivered,
@@ -121,6 +123,7 @@ import {
   type KvIncrOptions,
   type KvIncrResult,
   type KvStoreInfo,
+  type KvPutFencedOptions,
   type KvPutOptions,
   type KvReply,
   type KvScanItem,
@@ -371,6 +374,17 @@ class KvValueImpl implements KvValue {
 
   get contentType(): string | undefined {
     return findHeader(this.headers, CONTENT_TYPE);
+  }
+
+  get fencingToken(): bigint | undefined {
+    const raw = findHeader(this.headers, FENCING_TOKEN_HEADER);
+    if (raw === undefined || !/^[0-9]+$/.test(raw)) return undefined;
+    try {
+      const parsed = BigInt(raw);
+      return parsed <= 0xffff_ffff_ffff_ffffn ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
   }
 }
 
@@ -940,6 +954,33 @@ export class QueueHandle {
 
 const I64_MIN = -(1n << 63n);
 const I64_MAX = (1n << 63n) - 1n;
+const U64_MAX = 0xffff_ffff_ffff_ffffn;
+
+function parseFencingTokenArg(token: bigint | number): bigint {
+  if (typeof token === 'bigint') {
+    if (token < 0n || token > U64_MAX) {
+      throw new LdpError('fencing token must be an unsigned 64-bit integer', 'invalid');
+    }
+    return token;
+  }
+  if (!Number.isSafeInteger(token) || token < 0) {
+    throw new LdpError('fencing token must be a non-negative safe integer or bigint', 'invalid');
+  }
+  return BigInt(token);
+}
+
+function parseStoredFencingToken(raw: string): bigint {
+  if (!/^[0-9]+$/.test(raw)) {
+    throw new LdpError(`invalid ${FENCING_TOKEN_HEADER} header`, 'invalid');
+  }
+  try {
+    const parsed = BigInt(raw);
+    if (parsed > U64_MAX) throw new Error('overflow');
+    return parsed;
+  } catch {
+    throw new LdpError(`invalid ${FENCING_TOKEN_HEADER} header`, 'invalid');
+  }
+}
 
 function toSignedI64(delta: number | bigint): bigint {
   if (typeof delta === 'bigint') {
@@ -989,6 +1030,68 @@ export class KvStore {
   /** Shorthand for `put(key, value, { ...opts, sync: true })` (mirrors Rust `KvStore::put_sync`). */
   putSync(key: Uint8Array | string, value: PayloadInput, opts?: Omit<KvPutOptions, 'sync'>): Promise<bigint> {
     return this.put(key, value, { ...opts, sync: true });
+  }
+
+  /**
+   * Write a value guarded by a fencing `token` stored in the `ldp-fencing-token` header.
+   *
+   * Reads the current entry, verifies any stored token is `<= token` (throwing `FencedError`
+   * otherwise), and writes with CAS (`expect`) in a bounded retry loop. Note: deleting or
+   * TTL-expiring a key removes its headers, so write a tombstone via `putFenced` if resurrection
+   * must be prevented.
+   */
+  async putFenced(
+    key: Uint8Array | string,
+    value: PayloadInput,
+    token: bigint | number,
+    opts?: KvPutFencedOptions,
+  ): Promise<bigint> {
+    const tok = parseFencingTokenArg(token);
+    const baseHeaders = normalizeHeaders(opts?.headers).filter(
+      ([n]) => n.toLowerCase() !== FENCING_TOKEN_HEADER,
+    );
+    baseHeaders.push([FENCING_TOKEN_HEADER, tok.toString()]);
+    const encoded = encodePayload(value, baseHeaders);
+    validateHeaders(encoded.headers);
+    if (byteLengthOf(encoded.data) > this.client.maxPayload) {
+      throw new RangeError(`payload larger than ${this.client.maxPayload} bytes`);
+    }
+    const ttl = wholeSecs('ttlSecs', opts?.ttlSecs);
+    const sync = Boolean(opts?.sync);
+    const MAX_FENCED_CAS_RETRIES = 64;
+    for (let attempt = 0; attempt < MAX_FENCED_CAS_RETRIES; attempt++) {
+      const existing = await this.get(key);
+      let expect = 0n;
+      if (existing) {
+        const raw = existing.header(FENCING_TOKEN_HEADER);
+        if (raw !== undefined) {
+          const stored = parseStoredFencingToken(raw);
+          if (stored > tok) throw new FencedError(stored, tok);
+        }
+        expect = existing.version;
+      }
+      try {
+        const reply = await this.client._kvWrite('put', this.name, (conn, trace) =>
+          conn.kvPut(this.name, key, encoded.data, encoded.headers, expect, ttl, sync, trace),
+        );
+        if (reply.kind !== 'version') throw new KvError('unexpected reply', 0);
+        return reply.version;
+      } catch (err) {
+        if (err instanceof LdpError && err.conflict) continue;
+        throw err;
+      }
+    }
+    throw new KvError('fenced put exceeded CAS retries', 0);
+  }
+
+  /** Shorthand for `putFenced(key, value, token, { ...opts, sync: true })`. */
+  putFencedSync(
+    key: Uint8Array | string,
+    value: PayloadInput,
+    token: bigint | number,
+    opts?: Omit<KvPutFencedOptions, 'sync'>,
+  ): Promise<bigint> {
+    return this.putFenced(key, value, token, { ...opts, sync: true });
   }
 
   async delete(key: Uint8Array | string, opts?: KvDeleteOptions): Promise<bigint> {

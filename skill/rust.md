@@ -154,10 +154,11 @@ let v = users.put("users/42", r#"{"name":"Ada"}"#).await?;       // → version 
 users.put_if("users/42", "…", v).await?;                         // compare-and-set; 0 = create-only; Err(Error::Conflict)
 users.put_for("sessions/abc", "tok", Duration::from_secs(900), None).await?; // own TTL (ZERO = never), optional expect
 users.put_with("users/42", &json, r#"{"name":"Ada"}"#, Some(v), None).await?; // headers, expect, ttl
+users.put_fenced("rooms/r1", state_bytes, lock.token()).await?;  // header-guarded CAS (ldp-fencing-token); Err(Error::Fenced { stored, token }); also put_fenced_with, put_fenced_sync
 users.put_sync("k", "v").await?;                                 // + fdatasync (also put_sync_with, delete_sync, delete_sync_if)
 
 if let Some(e) = users.get("users/42").await? {                  // strong read; get_stale for any replica
-    // e.version, e.time (Timestamp), e.headers, e.value (Bytes), e.text()?, e.json::<T>()? (feature `json`)
+    // e.version, e.time (Timestamp), e.headers, e.value (Bytes), e.fencing_token(), e.text()?, e.json::<T>()? (feature `json`)
 }
 let (page, more) = users.scan("users/", "users0", 100).await?;  // [start, end) in key order; "" end = no bound; scan_stale
 users.delete("users/42").await?;
@@ -606,9 +607,18 @@ host.stop().await;                                     // finishes turns, flushe
 ```
 
 `ActorCtx` has `client()`, `kind()`, `id()`, `shard()`, `fencing_token()`,
-`is_lost()` and `schedule_reminder(name, delay, &payload)` /
+`is_lost()`, `spawn_background(|stop| ...)` (cancelled and awaited before
+`on_deactivate` and `flush`), `touch()` (resets idle timer), `deactivate()`,
+`is_draining()` / `wait_draining()`, and `schedule_reminder(name, delay, &payload)` /
 `cancel_reminder(name)` (scheduling a name again replaces it; use one to
-expire idle state: the actor deletes its own row when it fires).
+expire idle state: the actor deletes its own row when it fires). Implement
+`on_deactivate(&mut self, ctx, reason)` for cleanup even when fenced or failed;
+use `ActorOptions::new(mode).no_idle_timeout()` to disable auto-idle, and
+`kv.put_fenced(..., ctx.fencing_token()).await?` inside `handle`/`flush` to
+auto-convert `Error::Fenced` into `ActorError::Fenced`.
+`RunningActorHost` exposes `begin_drain()` (sheds empty shards immediately,
+active shards as actors deactivate), `wait_drained(timeout)`, and `active_actors()`;
+hosts cooperatively rebalance shards across healthy hosts by default (empty shards first).
 `ActorError::Failed` is answered to the caller as `CallError::Failed` and
 deactivates the actor; `ActorError::Fenced` gives the shard up. A
 `call_durable` timeout does not mean the command is lost: it stays stored and
